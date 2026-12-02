@@ -50,7 +50,7 @@ if ! grep -q '"telegram_token"[[:space:]]*:[[:space:]]*"[^"]' "$CONFIG"; then
     exit 1
 fi
 
-echo "== 5/5 служба $SERVICE"
+echo "== 5/6 служба $SERVICE"
 cat > "/etc/systemd/system/$SERVICE.service" <<UNIT
 [Unit]
 Description=Ship Tracker Telegram bot
@@ -73,8 +73,22 @@ systemctl restart "$SERVICE"
 sleep 3
 systemctl --no-pager --full status "$SERVICE" | head -15 || true
 
+echo "== 6/6 ежедневное обновление"
+UNIT_SRC="$DIR/telegram_bot/deploy/systemd"
+if [ -f "$UNIT_SRC/ship-bot-update.timer" ]; then
+    install -m 644 "$UNIT_SRC/ship-bot-update.service" /etc/systemd/system/ship-bot-update.service
+    install -m 644 "$UNIT_SRC/ship-bot-update.timer" /etc/systemd/system/ship-bot-update.timer
+    chmod +x "$DIR/telegram_bot/deploy/update.sh"
+    systemctl daemon-reload
+    systemctl enable --now ship-bot-update.timer >/dev/null
+    echo "таймер включён: каждый день в 04:30 (UTC) — git pull и перезапуск при изменениях"
+else
+    echo "файлы таймера не найдены, пропускаю"
+fi
+
 echo
 echo "Готово."
 echo "  журнал службы: journalctl -u $SERVICE -f"
 echo "  журнал бота:   $DIR/ship_tracker/data/bot_run.log"
-echo "  обновление:    cd $DIR && git pull && systemctl restart $SERVICE"
+echo "  обновление:    systemctl start ship-bot-update.service (или руками git pull + restart)"
+echo "  таймер:        systemctl list-timers ship-bot-update"

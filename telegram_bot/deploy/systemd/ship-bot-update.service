@@ -1,0 +1,8 @@
+[Unit]
+Description=Обновление Ship Tracker: git pull и перезапуск бота
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/ship_tracker/telegram_bot/deploy/update.sh
