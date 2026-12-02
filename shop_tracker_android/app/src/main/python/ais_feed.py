@@ -680,7 +680,7 @@ class MmsiWatchFeed(AISStreamFeed):
 
     def __init__(self, api_key, mmsis, message_types, on_event, log, stop_event,
                  stream_url=None, name="ais-feed-mmsi", part=0, parts=1,
-                 resubscribe_seconds=600.0):
+                 resubscribe_seconds=600.0, world_box=False):
         super().__init__(api_key, [], message_types, on_event, log, stop_event,
                          stream_url=stream_url, name=name)
         self.mmsi_source = mmsis if callable(mmsis) else (lambda: list(mmsis or []))
@@ -692,13 +692,17 @@ class MmsiWatchFeed(AISStreamFeed):
         # вдали. AISStream разрешает обновлять подписку на живом соединении
         # (не чаще раза в секунду) — пересобираем список раз в `resubscribe_seconds`.
         self.resubscribe_seconds = float(resubscribe_seconds or 600.0)
+        # Open Waters требует BoundingBoxes в подписке, но при списке MMSI
+        # площадь не считается — поэтому шлём мир целиком, а не район.
+        self.world_box = bool(world_box)
         self._sent_mmsis = None
         self._next_resub = 0.0
+        provider = "Open Waters" if self.world_box else "AISStream"
         if self.parts > 1:
-            self.feed_title = (f"AISStream — слежение по MMSI, соединение "
+            self.feed_title = (f"{provider} — слежение по MMSI, соединение "
                                f"{self.part + 1} из {self.parts}")
         else:
-            self.feed_title = "AISStream — слежение по MMSI (весь мир)"
+            self.feed_title = f"{provider} — слежение по MMSI (весь мир)"
 
     def mmsis(self) -> list:
         try:
@@ -720,8 +724,13 @@ class MmsiWatchFeed(AISStreamFeed):
         mmsis = self.mmsis()
         if not mmsis:
             return {}
-        return {"APIKey": self.api_key, "FiltersShipMMSI": mmsis,
-                "FilterMessageTypes": self.message_types}
+        payload = {"APIKey": self.api_key, "FiltersShipMMSI": mmsis,
+                   "FilterMessageTypes": self.message_types}
+        if self.world_box:
+            # Open Waters: прямоугольник обязателен, но при списке MMSI
+            # в лимит площади не идёт.
+            payload["BoundingBoxes"] = [[[-90.0, -180.0], [90.0, 180.0]]]
+        return payload
 
     def recv_timeout(self) -> float:
         """Ждём кадр не дольше, чем осталось до пересборки списка."""

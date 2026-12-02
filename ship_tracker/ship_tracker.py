@@ -42,7 +42,7 @@ if str(APP_DIR) not in sys.path:
 
 # Версия видна в заголовке окна и на вкладке «Подключение»: так сразу ясно,
 # запущена ли текущая копия или где-то лежит старая сборка.
-APP_VERSION = "2026.12.84"
+APP_VERSION = "2026.12.85"
 # Открытая карточка сама перезапрашивает источники по своему судну: не чаще.
 AUTO_REFRESH_SECONDS = 60.0
 
@@ -2740,14 +2740,14 @@ class App:
 
         # 4. Отдельные соединения AISStream по MMSI — раньше были видны только
         # припиской в строке AISStream, теперь отдельным подключением
-        ttk.Label(links, text="AISStream — слежение по MMSI",
+        ttk.Label(links, text="Слежение по MMSI — весь мир",
                   font=("Segoe UI", 9, "bold")).grid(row=8, column=0, sticky="w",
                                                      padx=(8, 6), pady=(8, 2))
         self.feed_status["mmsi"] = tk.StringVar(value="ждёт запуска")
         ttk.Label(links, textvariable=self.feed_status["mmsi"], foreground="#555"
                   ).grid(row=8, column=1, columnspan=2, sticky="w", pady=(8, 2))
-        ttk.Label(links, text="отдельные сокеты по 50 судов: наши порты, закреплённые "
-                              "и ближний трафик",
+        ttk.Label(links, text="поток Open Waters по 50 судов: наши порты, закреплённые "
+                              "и ближний трафик, где бы они ни были",
                   foreground="#777").grid(row=9, column=0, columnspan=3, sticky="w",
                                           padx=30, pady=(0, 4))
 

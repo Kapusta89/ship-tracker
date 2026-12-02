@@ -1006,10 +1006,35 @@ class RadarCore:
                     self.feeds.append(feed2)
                 except Exception as error:
                     self.log(f"Open Waters AIS: не удалось запустить ({net.brief_error(error)})")
-        # Слежение по MMSI: суда района и наши суда в любой точке мира, где есть
-        # приём AIS. Одна подписка AISStream принимает не больше 200 MMSI, поэтому
-        # список делится на несколько соединений — на каждое своя доля (`part`).
-        if config.get("use_mmsi_watch", True) and api_key:
+        # Слежение по MMSI: наши суда в любой точке мира, где есть приём AIS.
+        # AISStream такой фильтр не отдаёт (подписка принимается, кадров нет),
+        # поэтому основной путь — Open Waters: один поток, до 50 судов, а при
+        # списке MMSI площадь подписки не расходуется.
+        if config.get("use_mmsi_watch", True) and ow_token:
+            try:
+                mmsi_refresh = float(config.get("mmsi_refresh_minutes") or 10)
+            except (TypeError, ValueError):
+                mmsi_refresh = 10.0
+            mmsi_refresh = min(60.0, max(1.0, mmsi_refresh))
+            try:
+                watch = ais_feed.MmsiWatchFeed(
+                    ow_token, self.watch_mmsis(50, 0, 1),
+                    config.get("message_types"),
+                    self._receive, self.log, self.stop_event,
+                    stream_url=ais_feed.OPENWATERS_URL,
+                    name="ais-feed-ow-mmsi", world_box=True,
+                    resubscribe_seconds=mmsi_refresh * 60.0)
+                watch.start()
+                if not self.feed:
+                    self.feed = watch
+                self.feeds.append(watch)
+                self.log("Слежение по MMSI: Open Waters, один поток, до 50 судов "
+                         "в любой точке мира — слоты AISStream и площадь подписки "
+                         f"не тратятся; список пересобирается каждые {mmsi_refresh:g} мин.")
+            except Exception as error:
+                self.log("Слежение по MMSI (Open Waters): не удалось запустить "
+                         f"({net.brief_error(error)}).")
+        elif config.get("use_mmsi_watch", True) and api_key:
             try:
                 wanted = int(config.get("mmsi_watch_connections") or 1)
             except (TypeError, ValueError):
