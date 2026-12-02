@@ -29,7 +29,7 @@ import re
 import sys
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 import sys
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -388,13 +388,27 @@ def vessel_card(vessel: dict, core) -> str:
         position = (f"{core_module.fmt_number(vessel.get('lat'))}, "
                     f"{core_module.fmt_number(vessel.get('lon'))}")
     sog = vessel.get("sog")
-    lines += section("Сейчас", [
+    now_rows = [
         field("Скорость", f"{core_module.fmt_number(sog)} уз" if sog is not None else None),
         field("Курс", f"{core_module.fmt_number(vessel.get('cog'))}°" if vessel.get("cog") not in (None, -1) else None),
         field("Координаты", position),
         field("В порту", vessel.get("port")),
         f"Обновлено: {core_module.fmt_moment(store_module.parse_iso(vessel.get('updated_at')))}",
-    ])
+    ]
+    if position and hasattr(core, "coord_place"):
+        try:
+            place = core.coord_place(float(vessel["lat"]), float(vessel["lon"]))
+        except Exception:
+            place = ""
+        if place:
+            now_rows.append(f"От порта: {place}")
+    age = core_module.position_age_hours(vessel)
+    if age is not None:
+        stale = core.stale_hours() if hasattr(core, "stale_hours") else 0.25
+        now_rows.append(f"Точке AIS {core_module.span_text(age)} назад"
+                        + (" — ⚠ устарела, судить о курсе нельзя"
+                           if stale and age > stale else ""))
+    lines += section("Сейчас", now_rows)
 
     voyage_rows = [field("Назначение", vessel.get("destination")), route_text(vessel)]
     voyage = core.voyage(vessel)
@@ -428,6 +442,14 @@ def vessel_card(vessel: dict, core) -> str:
             else:
                 voyage_rows.append(f"Ожидается в {expected.get('port')}: заявленный ETA "
                                    f"{eta} (AIS-catcher, сигнал {heard})")
+    try:
+        changes = store_module.destination_changes(mmsi, 5)
+    except Exception:
+        changes = []
+    if changes:
+        history = "; ".join(f"{item['old'] or '—'} → {item['new']}"
+                            for item in reversed(changes))
+        voyage_rows.append(f"Менялось: {history}")
     lines += section("Рейс", voyage_rows)
 
     if portcalls is not None and gfw_entry:
@@ -473,9 +495,22 @@ def vessel_card(vessel: dict, core) -> str:
             stay_rows.append(f"Груз (оценка): ≈ {core_module.fmt_tons(cargo_info['cargo_t'])} т "
                              f"({round(share * 100)} % дедвейта ≈ "
                              f"{core_module.fmt_tons(cargo_info['deadweight_t'])} т)")
-    elif vessel.get("draft"):
-        stay_rows.append("Груз (оценка): нет длины и ширины корпуса — "
-                         "судно их ещё не передавало")
+    else:
+        if vessel.get("draft"):
+            stay_rows.append("Груз (оценка): нет длины и ширины корпуса — "
+                             "судно их ещё не передавало")
+    if cargo_info:
+        stay_rows.append(
+            f"  расчёт: {core_module.fmt_number(cargo_info['length_m'])} × "
+            f"{core_module.fmt_number(cargo_info['beam_m'])} м, Cb "
+            f"{cargo_info['block_coefficient']:.2f}, осадка "
+            f"{core_module.fmt_number(cargo_info['draft_m'])} из "
+            f"{core_module.fmt_number(cargo_info['full_draft_m'])} м "
+            f"({cargo_info['full_draft_source']}), порожнее ≈ "
+            f"{core_module.fmt_tons(cargo_info['lightship_t'])} т")
+        if cargo_info.get("in_ballast"):
+            stay_rows.append("  похоже, идёт в балласте: груза мало, "
+                             "остальное — балласт и запасы")
 
     kind, kind_detail = cargo.cargo_kind(vessel.get("type_code"))
     if kind:
@@ -491,6 +526,191 @@ def vessel_card(vessel: dict, core) -> str:
     if math_lines:
         lines.append("<b>Расчёты по данным наблюдений:</b>")
         lines += [f"• {line}" for line in math_lines]
+
+    # ── назначение и заходы: заявка, история заходов и расчёт по курсу
+    dest_rows = []
+    try:
+        info = core.destination_analysis(vessel) or {}
+    except Exception as error:
+        info = {}
+        dest_rows.append(f"Анализ недоступен: {error}")
+    if info:
+        dest_rows.append(f"Заявлено судном: {info.get('declared') or '—'}")
+        declared_port = info.get("declared_port") or {}
+        if declared_port:
+            dest_rows.append(f"  это наш порт: "
+                             f"{declared_port.get('label') or declared_port.get('name')}")
+        elif info.get("guess"):
+            target = info["guess"]
+            name = target["port"].get("label") or target["port"].get("name")
+            dest_rows.append(f"По курсу и скорости похоже на {name}: "
+                             f"{core_module.fmt_number(target.get('km'))} км, "
+                             f"отклонение {core_module.fmt_number(target.get('offset'))}°")
+        if info.get("next_port"):
+            dest_rows.append(f"Следующий порт (GFW): {info['next_port']}")
+        visits = info.get("visits") or []
+        if visits:
+            dest_rows.append(f"Заходы по данным {info.get('history_source') or 'GFW'} "
+                             f"(конечный порт захода):")
+            for visit in visits[:6]:
+                start = str(visit.get("start") or "")[:10]
+                end = str(visit.get("end") or "")[:10] or "на месте"
+                span = ""
+                if visit.get("hours"):
+                    try:
+                        span = f", {core_module.span_text(float(visit['hours']))}"
+                    except (TypeError, ValueError):
+                        span = ""
+                dest_rows.append(f"  • {visit.get('port')}: {start} → {end}{span}")
+            usual = info.get("usual")
+            if usual:
+                dest_rows.append(f"Чаще всего ходит в {usual[0]} — {usual[1]} "
+                                 f"из {len(visits)} заходов")
+        else:
+            dest_rows.append("Истории заходов пока нет: GFW обновляется раз в час, "
+                             "MarineTraffic.live — раз в два часа")
+        if info.get("error"):
+            dest_rows.append(f"GFW: {info['error']}")
+        if info.get("checked"):
+            dest_rows.append(f"GFW проверен: {str(info['checked']).replace('T', ' ')[:16]}")
+    lines += section("Назначение и заходы", dest_rows)
+
+    # ── причал и визиты: где обычно разгружается и как долго стоит
+    berth_rows = []
+    info = {}
+    if hasattr(core, "berth_info"):
+        try:
+            info = core.berth_info(mmsi) or {}
+        except Exception:
+            info = {}
+        berth = info.get("berth")
+        if berth:
+            spread = (f", разброс {berth['spread_m']:.0f} м"
+                      if berth.get("spread_m") else "")
+            basis = " по своему треку" if berth.get("source") == "трек" else ""
+            berth_rows.append(f"Чаще всего разгружался: причал {berth['port']} "
+                              f"({berth['lat']:.5f}, {berth['lon']:.5f}) — "
+                              f"стоянок {berth['visits']}{spread}{basis}")
+            try:
+                spot = core.berth_place(berth["lat"], berth["lon"])
+                if spot:
+                    berth_rows.append(f"Точка разгрузки: {core.place_text(spot)}")
+            except Exception:
+                pass
+        else:
+            try:
+                usual = store_module.usual_port(mmsi)
+            except Exception:
+                usual = None
+            if usual and usual.get("port"):
+                berth_rows.append(f"Чаще всего разгружался: {usual['port']} — "
+                                  f"стоянок {usual['visits']}")
+            stop = info.get("last_stop")
+            if stop:
+                moment = stop.get("ended")
+                when = f"{moment:%d.%m %H:%M}" if moment else "—"
+                if stop.get("km") is not None and stop["km"] <= 50:
+                    distance = f", {stop['km']:.0f} км от {stop['port']}"
+                else:
+                    distance = ", вне наших портов"
+                berth_rows.append(f"Последняя стоянка: {stop['lat']:.4f}, "
+                                  f"{stop['lon']:.4f} — {when}{distance}")
+            elif not usual:
+                since = info.get("since")
+                since_text = (f"; в базе с {since[8:10]}.{since[5:7]} {since[11:16]}"
+                              if since else "")
+                berth_rows.append(f"Стоянок у наших портов в истории нет{since_text}")
+    try:
+        departures = store_module.departures(mmsi, 5)
+    except Exception:
+        departures = []
+    if departures:
+        berth_rows.append("Визиты (время стоянки):")
+    for visit in departures:
+        entered = store_module.parse_iso(visit.get("entered_at"))
+        left_at = store_module.parse_iso(visit.get("left_at"))
+        left = core_module.fmt_moment(left_at) if left_at else "на месте"
+        span = ""
+        if entered:
+            finish = left_at or datetime.now()
+            span = f", {core_module.span_text((finish - entered).total_seconds() / 3600)}"
+        if left_at is None:
+            span += " (идёт)"
+        drafts = ""
+        if visit.get("draft_in") is not None or visit.get("draft_out") is not None:
+            drafts = (f" · осадка {core_module.fmt_number(visit.get('draft_in'))} → "
+                      f"{core_module.fmt_number(visit.get('draft_out'))} м")
+        load = f" · {visit['cargo_kind']}" if visit.get("cargo_kind") else ""
+        berth_rows.append(f"  {visit['port']}: {core_module.fmt_moment(entered)} → "
+                          f"{left}{span}{load}{drafts}")
+    lines += section("Стоянки и причал", berth_rows)
+
+    # ── путь за сутки: откуда вышел и сколько прошёл
+    path_rows = []
+    path = {}
+    try:
+        analysis_module = _import("analysis")
+        now = datetime.now()
+        tracker = getattr(core, "store", None)
+        if tracker is None:
+            raise RuntimeError("нет доступа к базе")
+        track = tracker.track_between(mmsi, now - timedelta(hours=24), now)
+        path = analysis_module.track_path(track)
+    except Exception:
+        path = {}
+    if path:
+        if path.get("points", 0) < 2:
+            path_rows.append("Позиций за сутки мало: путь пока не считается")
+        else:
+            summary = [f"точек: {path['points']}", f"прошло {path['km']:.0f} км"]
+            if path.get("avg_kn"):
+                summary.append(f"средний ход на ходу {path['avg_kn']:.1f} уз")
+            path_rows.append(", ".join(summary))
+            if path.get("first_at"):
+                path_rows.append(f"Откуда: {path['first_lat']:.3f}, {path['first_lon']:.3f} "
+                                 f"в {path['first_at']:%d.%m %H:%M}, смещение "
+                                 f"{path['straight_km']:.0f} км на {path['compass']}")
+    lines += section("Путь за сутки", path_rows)
+
+    # ── источники: кто что прислал и насколько данные сходятся
+    source_rows = []
+    for name in ("sources_text", "field_sources_text"):
+        method = getattr(core, name, None)
+        if method is None:
+            continue
+        try:
+            text = method(mmsi)
+        except Exception:
+            text = ""
+        if text:
+            source_rows.append(text)
+    if portcalls is not None and gfw_entry:
+        try:
+            profile = portcalls.gfw_profile_text(gfw_entry)
+        except Exception:
+            profile = ""
+        if profile:
+            source_rows.append(profile)
+        gap = portcalls.gfw_gap_text(gfw_entry)
+        if gap:
+            source_rows.append(gap)
+    lines += section("Источники данных", source_rows)
+
+    # ── статус: цель или нет и почему
+    target = None
+    if hasattr(core, "evaluate"):
+        try:
+            target = core.evaluate(mmsi)
+        except Exception:
+            target = None
+    if target:
+        status_rows = ["ЦЕЛЬ: идёт к нашему порту",
+                       f"Маршрут: {target.get('origin')} → {target.get('destination_port')}",
+                       "Вышел из порта: "
+                       f"{core_module.fmt_moment(store_module.parse_iso(target.get('departed_at')))}"]
+    else:
+        status_rows = []
+    lines += section("Статус", status_rows)
 
     if vessel.get("imo") or mmsi:
         lines.append(f"VesselFinder: https://www.vesselfinder.com/vessels/details/"
@@ -562,50 +782,113 @@ async def load_photos(vessels: List[dict]) -> List[Optional[Path]]:
     return await asyncio.gather(*(one(v) for v in vessels))
 
 
+def split_message(text: str, limit: int = 3900) -> List[str]:
+    """Режет карточку на сообщения по границам разделов: Telegram не берёт
+    больше 4096 символов, а карточка теперь повторяет настольную целиком."""
+    text = text or ""
+    if len(text) <= limit:
+        return [text]
+    parts, current = [], ""
+    for block in text.split("\n\n"):
+        candidate = f"{current}\n\n{block}" if current else block
+        if len(candidate) <= limit:
+            current = candidate
+            continue
+        if current:
+            parts.append(current)
+        current = ""
+        while len(block) > limit:
+            cut = block.rfind("\n", 0, limit)
+            if cut <= 0:
+                cut = limit
+            parts.append(block[:cut])
+            block = block[cut:].lstrip("\n")
+        current = block
+    if current:
+        parts.append(current)
+    return [part for part in parts if part.strip()]
+
+
+def item_ids(item: dict) -> List[int]:
+    """Все id сообщений карточки: фото и текстовые части."""
+    ids = []
+    if item.get("photo"):
+        ids.append(item["photo"])
+    ids.extend(item.get("texts") or [])
+    if item.get("text"):
+        ids.append(item["text"])
+    return ids
+
+
 async def send_vessel(bot: Bot, chat_id: int, vessel: dict, core,
                       photo: Optional[Path] = None) -> dict:
-    """Отправляет фото и карточку, возвращает id сообщений для обновления."""
+    """Отправляет фото и карточку целиком, при нехватке места — частями."""
     text = vessel_text(vessel, core)
-    item = {"photo": None, "text": None}
+    parts = split_message(text)
+    item = {"photo": None, "texts": []}
+    caption = parts[0] if len(parts) == 1 and len(parts[0]) <= CAPTION_LIMIT else None
     if photo and Path(photo).exists():
-        caption = text if len(text) <= CAPTION_LIMIT else None
         try:
             sent = await bot.send_photo(chat_id=chat_id,
                                         photo=types.FSInputFile(str(photo)),
                                         caption=caption)
             item["photo"] = sent.message_id
             remember(chat_id, sent)
-            if caption is None:
-                extra = await bot.send_message(chat_id, text, disable_web_page_preview=True)
-                item["text"] = extra.message_id
-                remember(chat_id, extra)
-            return item
+            if caption is not None:
+                return item
         except Exception as error:
             log.warning("Фото %s не отправлено: %s", vessel.get("name"), error)
 
-    sent = await bot.send_message(chat_id, text, disable_web_page_preview=True)
-    item["text"] = sent.message_id
-    remember(chat_id, sent)
+    for part in parts:
+        sent = await bot.send_message(chat_id, part, disable_web_page_preview=True)
+        item["texts"].append(sent.message_id)
+        remember(chat_id, sent)
     return item
 
 
 async def update_vessel(bot: Bot, chat_id: int, item: dict, vessel: dict, core) -> None:
     """Переписывает карточку на месте: позиция, скорость, прогноз, ETA."""
     text = vessel_text(vessel, core)
-    try:
-        if item.get("text"):
-            await bot.edit_message_text(text=text, chat_id=chat_id,
-                                        message_id=item["text"],
+    parts = split_message(text)
+
+    async def edit(message_id, part):
+        try:
+            await bot.edit_message_text(text=part, chat_id=chat_id,
+                                        message_id=message_id,
                                         disable_web_page_preview=True)
-        elif item.get("photo"):
-            if len(text) <= CAPTION_LIMIT:
+        except Exception as error:
+            if "not modified" not in str(error).lower():
+                raise
+
+    try:
+        ids = list(item.get("texts") or [])
+        if not ids and item.get("photo"):
+            if len(parts) == 1 and len(parts[0]) <= CAPTION_LIMIT:
+                try:
+                    await bot.edit_message_caption(chat_id=chat_id,
+                                                   message_id=item["photo"],
+                                                   caption=parts[0])
+                except Exception as error:
+                    if "not modified" not in str(error).lower():
+                        raise
+                return
+            # карточка перестала помещаться в подпись — пишем её отдельными сообщениями
+            try:
                 await bot.edit_message_caption(chat_id=chat_id,
                                                message_id=item["photo"],
-                                               caption=text)
-            else:
-                extra = await bot.send_message(chat_id, text, disable_web_page_preview=True)
-                item["text"] = extra.message_id
-                remember(chat_id, extra)
+                                               caption="")
+            except Exception:
+                pass
+        for message_id, part in zip(ids, parts):
+            await edit(message_id, part)
+        for message_id in ids[len(parts):]:
+            await try_delete(bot, chat_id, message_id)
+            forget_message(chat_id, message_id)
+        item["texts"] = ids[:len(parts)]
+        for part in parts[len(ids):]:
+            sent = await bot.send_message(chat_id, part, disable_web_page_preview=True)
+            item["texts"].append(sent.message_id)
+            remember(chat_id, sent)
     except Exception as error:
         if "not modified" not in str(error).lower():
             log.info("Карточка %s не обновлена: %s", vessel.get("name"), error)
@@ -652,7 +935,7 @@ async def refresher(bot: Bot, chat_id: int, port_name: str) -> None:
         for mmsi in list(state["items"]):
             if mmsi not in by_mmsi:
                 item = state["items"].pop(mmsi)
-                for mid in (item.get("photo"), item.get("text")):
+                for mid in item_ids(item):
                     if mid:
                         await try_delete(bot, chat_id, mid)
                         forget_message(chat_id, mid)
