@@ -58,30 +58,22 @@ DB_PATH = BASE_DIR / "data" / "ship_tracker.db"
 PHOTO_DIR = BASE_DIR / "data" / "photos"
 SENT_PATH = BASE_DIR / "data" / "bot_messages.json"
 LOCK_PATH = BASE_DIR / "data" / "bot.lock"
-EXPECTED_SEEN_PATH = BASE_DIR / "data" / "aci_seen.json"
 MAP_PATH = BASE_DIR / "data" / "map.png"
 
 CAPTION_LIMIT = 1024
-MAP_BUTTON = "🗺 Карта"
-ALL_BUTTON = "🚢 Все суда"
 SEA_BUTTON = "🌊 В море"
 VISITS_BUTTON = "⚓ Стоянки"
 HISTORY_BUTTON = "🕘 История стоянок"
 PLAN_BUTTON = "📅 Прогноз 4 дня"
-EXPECTED_BUTTON = "⏱ Ожидаемые"
-ALERTS_BUTTON = "🚨 Алерты"
 SOURCES_BUTTON = "🔌 Источники"
 CONNECTION_BUTTON = "🔑 Подключение"
 FILTERS_BUTTON = "🎛 Фильтры"
-TELEGRAM_BUTTON = "🤖 Telegram"
 SERVICES_BUTTON = "🛠 Сервисы"
-LOG_BUTTON = "📜 Журнал"
 
 # Пункты меню — те же, что вкладки в приложении (порядок как у вкладок)
 MENU_BUTTONS: List[str] = [
-    MAP_BUTTON, ALL_BUTTON, SEA_BUTTON, PLAN_BUTTON, VISITS_BUTTON,
-    HISTORY_BUTTON, EXPECTED_BUTTON, ALERTS_BUTTON, CONNECTION_BUTTON,
-    FILTERS_BUTTON, TELEGRAM_BUTTON, SERVICES_BUTTON, LOG_BUTTON, SOURCES_BUTTON,
+    SEA_BUTTON, PLAN_BUTTON, VISITS_BUTTON, HISTORY_BUTTON,
+    CONNECTION_BUTTON, FILTERS_BUTTON, SERVICES_BUTTON, SOURCES_BUTTON,
 ]
 
 STARTED_AT = datetime.now()
@@ -971,7 +963,8 @@ async def cmd_start(message: Message):
     sent = await message.answer(
         "🛳 <b>Ship Radar Bot</b>\n\n"
         "Выберите порт — покажу все суда, которые в него идут.\n"
-        "Или нажмите «🗺 Карта» — пришлю картинку со всеми судами.",
+        "Ниже меню: в море, прогноз 4 дня, стоянки, история стоянок, "
+        "подключение, фильтры, сервисы, источники.",
         reply_markup=make_port_keyboard(),
     )
     remember(message.chat.id, sent)
@@ -987,22 +980,14 @@ async def cmd_help(message: Message):
         "(в наш порт или по текущему курсу).\n"
         "Карточки обновляются сами каждые 2 минуты.\n"
         "При выборе другого порта прошлый список удаляется.\n\n"
-        "🗺 /map — карта-картинка с портами и судами.\n"
-        "🚢 /all — все суда в базе: сколько, типы, назначения, свежесть.\n"
         "🌊 /sea — кто сейчас в море: скорость, расстояние и прибытие.\n"
-        "⚓ /port — кто стоит в портах и на рейде, с грузом и осадкой.\n"
         "⚓ /visits — открытые стоянки сейчас (приход и длительность).\n"
         "🕘 /history — история завершённых стоянок по портам.\n"
         "📅 /plan — прогноз на 4 дня: путь до порта, стоянка и выход в море.\n"
-        "⏱ /expected — кто сообщил наш порт пунктом назначения (AIS-catcher).\n"
-        "🚨 /alerts — журнал алертов: что отправлено и с каким результатом.\n"
-        "🚢 /vessel MMSI или название — карточка любого судна.\n"
         "🔌 /sources — подключения и проверка источников (живы ли и читаются ли).\n"
         "🔑 /connection — какие каналы и ключи настроены (без самих ключей).\n"
         "🎛 /filters — текущие фильтры: порты, окно рейса, скорость, пороги устаревания.\n"
-        "🤖 /status — состояние бота: чаты, включён ли приём команд, база.\n"
         "🛠 /services — сервисы и ссылки для проверки судов.\n"
-        "📜 /log — последние строки журнала бота.\n"
         "/start — вернуть клавиатуру портов и меню.",
         reply_markup=make_port_keyboard(),
     )
@@ -1056,33 +1041,6 @@ def _expected_lines(rows) -> list:
         if len(items) > 10:
             lines.append(f"  …и ещё {len(items) - 10}")
     return lines
-
-
-async def cmd_expected(message: Message):
-    """Ожидаемые прибытия по всем нашим портам из бесплатного AIS-catcher."""
-    try:
-        portcalls = _import("portcalls")
-    except Exception as error:
-        await message.answer(f"Список ожидаемых недоступен: {net.brief_error(error)}")
-        return
-    rows = portcalls.expected_rows()
-    if not rows:
-        await message.answer(
-            "Списка ожидаемых пока нет — его собирает приложение "
-            "(включён канал «AIS-catcher: ожидаемые прибытия»).")
-        return
-    lines = ["⏱ <b>Ожидаемые прибытия</b>",
-             f"Всего судов: <b>{len(rows)}</b>. Источник: AIS-catcher (без ключа)."]
-    lines += _expected_lines(rows)
-    cache = portcalls.load_cache()
-    when = (cache.get("updated") or "")[:16].replace("T", " ")
-    if when:
-        lines.append(f"\nСписок обновлён: {when} UTC.")
-    if cache.get("stale"):
-        lines.append("Сейчас страницы AIS-catcher отдают 0 судов — "
-                     "показан прошлый список.")
-    lines.append("ETA — заявленный капитаном, время UTC.")
-    await message.answer("\n".join(lines), disable_web_page_preview=True)
 
 
 def _sea_lines(vessels: List[dict], core) -> List[str]:
@@ -1148,32 +1106,6 @@ def _port_lines(vessels: List[dict], core, per_port: int = 12) -> List[str]:
         if len(items) > per_port:
             lines.append(f"…и ещё {len(items) - per_port}")
     return lines
-
-
-async def cmd_port(message: Message):
-    """Суда в портах и на рейде: стоянка и ожидание лоцмана."""
-    core = get_core()
-    try:
-        vessels = await asyncio.to_thread(core.port_vessels, 600)
-    except Exception as error:
-        await message.answer(f"Список судов в портах недоступен: {net.brief_error(error)}")
-        return
-    at_berth = sum(1 for vessel in vessels if vessel.get("port_km") == 0)
-    lines = ["⚓ <b>Суда в портах и на рейде</b>",
-             f"Всего: <b>{len(vessels)}</b> — у причала {at_berth}, "
-             f"на рейде (ждут лоцмана или очереди) {len(vessels) - at_berth}.",
-             "Порты: IZMAIL, VYLKOVE, ZATOKA, CHORNOMORSK, ODESSA, YUZHNY, "
-             "OCHAKIV."]
-    if not vessels:
-        lines.append("Сейчас в портах и на рейдах наших портов судов нет.")
-    else:
-        lines += _port_lines(vessels, core)
-    lines.append("")
-    lines.append("Данные: AIS района и карточки судов (тип, осадка, груз).")
-    text = "\n".join(lines)
-    if len(text) > 3800:
-        text = text[:3800] + "\n…"
-    await message.answer(text, disable_web_page_preview=True)
 
 
 async def cmd_sea(message: Message):
@@ -1321,7 +1253,6 @@ async def cmd_plan(message: Message):
     if len(rows) > 25:
         lines.append(f"…и ещё {len(rows) - 25}")
     lines.append("")
-    lines.append("Карточка судна: /vessel MMSI или название.")
     text = "\n".join(lines)
     if len(text) > 3800:
         text = text[:3800] + "\n…"
@@ -1363,77 +1294,6 @@ def _age_hours(value) -> Optional[float]:
     if moment is None:
         return None
     return max(0.0, (datetime.now() - moment).total_seconds() / 3600.0)
-
-
-async def cmd_all(message: Message):
-    """Все суда в базе — сводка и последние по времени AIS."""
-    store = get_store()
-    core_module = _import("core")
-    try:
-        vessels = await asyncio.to_thread(store.vessels, 3000)
-    except Exception as error:
-        await message.answer(f"Список судов недоступен: {net.brief_error(error)}")
-        return
-    if not vessels:
-        await message.answer("В базе пока нет судов — поток AIS ещё не собрал данные.")
-        return
-    config = reload_config()
-    try:
-        stale_hours = max(0.0, float(config.get("stale_minutes") or 15)) / 60.0
-    except (TypeError, ValueError):
-        stale_hours = 0.25
-    limit = _fresh_limit_hours(config)
-    with_pos = sum(1 for vessel in vessels if vessel.get("lat") is not None)
-    board = [vessel for vessel in vessels if not _is_stale(vessel, config)]
-    stale_count = len(vessels) - len(board)
-    lines = ["🚢 <b>Все суда</b>",
-             f"В базе: <b>{len(vessels)}</b>, с позицией: {with_pos}, "
-             f"без позиции: {len(vessels) - with_pos}.",
-             f"С позицией не старше {limit:g} ч: <b>{len(board)}</b> · "
-             f"устаревших скрыто: {stale_count}", ""]
-
-    kinds: dict = {}
-    for vessel in vessels:
-        label = vessel.get("type_label") or "тип неизвестен"
-        kinds[label] = kinds.get(label, 0) + 1
-    top_kinds = sorted(kinds.items(), key=lambda item: -item[1])[:5]
-    if top_kinds:
-        lines.append("<b>Типы</b>: " + ", ".join(f"{name} — {count}"
-                                                 for name, count in top_kinds))
-    destinations: dict = {}
-    for vessel in vessels:
-        destination = (vessel.get("destination") or "").strip()
-        if destination:
-            destinations[destination] = destinations.get(destination, 0) + 1
-    top_dest = sorted(destinations.items(), key=lambda item: -item[1])[:8]
-    if top_dest:
-        lines.append("<b>Назначение</b>: " + ", ".join(f"{name} — {count}"
-                                                    for name, count in top_dest))
-    lines.append("")
-    lines.append(f"<b>Последние {min(25, len(board))} по времени AIS</b>")
-    for vessel in board[:25]:
-        name = html.escape(str(vessel.get("name") or f"MMSI {vessel.get('mmsi')}"))
-        tail = [html.escape(str(vessel.get("type_label") or "—"))]
-        if vessel.get("destination"):
-            tail.append("→ " + html.escape(str(vessel["destination"])))
-        sog = vessel.get("sog")
-        try:
-            value = float(sog)
-        except (TypeError, ValueError):
-            value = 0.0
-        tail.append(f"{value:.1f} уз" if value > 0.5 else "без хода")
-        age = _age_hours(core_module.position_stamp(vessel))
-        if age is not None:
-            tail.append(core_module.span_text(age) + " назад")
-        stale = age is not None and age > stale_hours
-        marker = "🕓 " if stale else ""
-        lines.append(f"• {marker}<b>{name}</b> — " + " · ".join(tail))
-    lines.append("")
-    lines.append("Карточка любого судна: /vessel MMSI или /vessel название.")
-    text = "\n".join(lines)
-    if len(text) > 3800:
-        text = text[:3800] + "\n…"
-    await message.answer(text, disable_web_page_preview=True)
 
 
 async def cmd_visits(message: Message):
@@ -1533,39 +1393,6 @@ async def cmd_history(message: Message):
     await message.answer("\n".join(lines), disable_web_page_preview=True)
 
 
-async def cmd_alerts(message: Message):
-    """Журнал алертов: что отправлено и с каким результатом."""
-    store = get_store()
-    store_module = _import("store")
-    try:
-        rows = await asyncio.to_thread(store.alerts, 30)
-        today = await asyncio.to_thread(store.alerts_count_today)
-    except Exception as error:
-        await message.answer(f"Журнал алертов недоступен: {net.brief_error(error)}")
-        return
-    lines = ["🚨 <b>Алерты</b>",
-             f"Отправлено сегодня: <b>{today}</b> · в журнале последних: {len(rows)}.", ""]
-    if not rows:
-        lines.append("Алертов пока не было.")
-    for row in rows:
-        sent = store_module.parse_iso(row.get("sent_at"))
-        when = f"{sent:%d.%m %H:%M}" if sent is not None else "—"
-        icon = "✅" if row.get("ok") else "❌"
-        name = html.escape(str(row.get("name") or f"MMSI {row.get('mmsi')}"))
-        route = " → ".join(part for part in (row.get("origin"), row.get("destination"))
-                            if part)
-        tail = [when]
-        if route:
-            tail.append(html.escape(route))
-        error = (row.get("error") or "").strip()
-        if error:
-            tail.append(html.escape(error[:80]))
-        lines.append(f"{icon} <b>{name}</b> — " + " · ".join(tail))
-    lines.append("")
-    lines.append("Алерт — судно-танкер вышло из порта и идёт в один из наших портов.")
-    await message.answer("\n".join(lines), disable_web_page_preview=True)
-
-
 def _find_vessels(query: str) -> Tuple[Optional[dict], List[dict]]:
     """Поиск судна по MMSI, IMO или части названия."""
     store = get_store()
@@ -1586,60 +1413,6 @@ def _find_vessels(query: str) -> Tuple[Optional[dict], List[dict]]:
     if len(matches) == 1:
         return matches[0], []
     return None, matches[:15]
-
-
-async def cmd_vessel(message: Message):
-    """Карточка любого судна: /vessel MMSI или /vessel название."""
-    parts = (message.text or "").split(maxsplit=1)
-    query = parts[1].strip() if len(parts) > 1 else ""
-    if not query:
-        await message.answer("Напишите MMSI или название: <code>/vessel 271072871</code>\n"
-                             "Найти MMSI можно в «🚢 Все суда» или «🌊 В море».",
-                             reply_markup=make_port_keyboard())
-        return
-    try:
-        vessel, matches = await asyncio.to_thread(_find_vessels, query)
-    except Exception as error:
-        await message.answer(f"Поиск не удался: {net.brief_error(error)}")
-        return
-    if vessel:
-        core = get_core()
-        photo = await asyncio.to_thread(_fetch_photo, vessel)
-        await send_vessel(message.bot, message.chat.id, vessel, core, photo)
-        return
-    if not matches:
-        await message.answer(f"Судно «{html.escape(query)}» не найдено в базе.",
-                             reply_markup=make_port_keyboard())
-        return
-    lines = [f"Нашлось несколько судов по «{html.escape(query)}» — уточните:"]
-    for vessel in matches:
-        name = html.escape(str(vessel.get("name") or "—"))
-        lines.append(f"• {name} — <code>/vessel {vessel.get('mmsi')}</code>")
-    await message.answer("\n".join(lines), reply_markup=make_port_keyboard())
-
-
-async def cmd_map(message: Message):
-    """Карта-картинка: все суда, включая те, у кого нет координат."""
-    try:
-        mapimage = _import("mapimage")
-    except Exception as error:
-        await message.answer(f"Карта недоступна: {net.brief_error(error)}")
-        return
-    config = reload_config()
-    vessels = await asyncio.to_thread(lambda: get_core().related_vessels(1000))
-    ports = config.get("ports") or []
-    without = sum(1 for vessel in vessels
-                  if vessel.get("lat") is None or vessel.get("lon") is None)
-    try:
-        await asyncio.to_thread(mapimage.render, vessels, ports, MAP_PATH, without)
-    except Exception as error:
-        log.warning("Карта не нарисована: %s", error)
-        await message.answer(f"Карту не удалось нарисовать: {net.brief_error(error)}")
-        return
-    caption = ("🗺 <b>Карта</b>\n"
-               f"Судов с позицией на карте: <b>{len(vessels) - without}</b>\n"
-               f"Без позиции (только в списках): {without}")
-    await message.answer_photo(FSInputFile(str(MAP_PATH)), caption=caption)
 
 
 async def cmd_sources(message: Message):
@@ -1717,65 +1490,6 @@ async def cmd_sources(message: Message):
     lines.append("✅ читается автоматически, ⚠️ сайт жив, но только глазами, "
                  "❌ не отвечает. Ключи задаются во вкладке «Подключение».")
     await message.answer("\n".join(lines), disable_web_page_preview=True)
-
-
-def _load_expected_seen() -> dict:
-    try:
-        data = json.loads(EXPECTED_SEEN_PATH.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def _save_expected_seen(data: dict) -> None:
-    tmp = EXPECTED_SEEN_PATH.with_suffix(".tmp")
-    try:
-        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, EXPECTED_SEEN_PATH)
-    except OSError:
-        pass
-
-
-async def expected_watcher(bot: Bot) -> None:
-    """Сам показывает в чате результат бесплатного AIS-catcher.
-
-    Раз в 2 минуты смотрит на data/expected.json: если появились новые суда
-    (или список пришёл впервые), отправляет их в чат. Те же MMSI повторно
-    не присылает — журнал в data/aci_seen.json.
-    """
-    await asyncio.sleep(10)
-    while True:
-        try:
-            portcalls = _import("portcalls")
-            rows = portcalls.expected_rows()
-            core_module = _import("core")
-            # уведомления — во все чаты из настроек, по одному на устройство
-            chats = core_module.parse_chat_ids(reload_config().get("telegram_chat_id"))
-            if rows and chats:
-                seen = _load_expected_seen()
-                known = {str(m) for m in (seen.get("mmsi") or [])}
-                current = {str(row.get("mmsi")) for row in rows if row.get("mmsi")}
-                fresh = [row for row in rows
-                         if str(row.get("mmsi")) not in known]
-                if fresh:
-                    lines = ["🆕 <b>AIS-catcher: суда с нашим портом в назначении</b>",
-                             f"Новых: <b>{len(fresh)}</b> · всего в списке: {len(rows)}."]
-                    lines += _expected_lines(fresh)
-                    when = (rows[0].get("updated") or "")[:16].replace("T", " ")
-                    if when:
-                        lines.append(f"\nСписок обновлён: {when} UTC.")
-                    for chat in chats:
-                        try:
-                            await bot.send_message(int(chat), "\n".join(lines),
-                                                   disable_web_page_preview=True)
-                        except Exception as error:
-                            logging.warning("AIS-catcher: чат %s не получил сводку (%s)",
-                                            chat, error)
-                _save_expected_seen({"mmsi": sorted(current),
-                                     "updated": rows[0].get("updated") or ""})
-        except Exception as error:
-            logging.warning("AIS-catcher: уведомление не отправлено (%s)", error)
-        await asyncio.sleep(120)
 
 
 # ── остальные вкладки приложения: подключение, фильтры, Telegram,
@@ -1896,36 +1610,6 @@ async def cmd_filters(message: Message):
     await message.answer("\n".join(lines))
 
 
-async def cmd_telegram(message: Message):
-    """Вкладка «Telegram»: состояние бота и чаты, куда он пишет."""
-    config = reload_config()
-    core_module = _import("core")
-    chats = core_module.parse_chat_ids(config.get("telegram_chat_id"))
-    started = globals().get("STARTED_AT")
-    uptime = "—"
-    if started:
-        hours = (datetime.now() - started).total_seconds() / 3600
-        uptime = core_module.span_text(hours)
-    lines = ["🤖 <b>Telegram</b>", "",
-             f"Токен: {_key_state(config, 'telegram_token')}",
-             f"Команды принимаются: "
-             + ("да" if config.get("telegram_commands", True) else "нет"),
-             f"Чатов в настройках: {len(chats)}"
-             + (" — " + ", ".join(chats) if chats else ""),
-             f"Бот работает: {uptime}, PID {os.getpid()}",
-             f"Меню команд: {len(BOT_COMMANDS)} — полный список в /help",
-             "Запускается вместе с приложением и закрывается вместе с ним; "
-             "второй экземпляр не стартует (data/bot.lock)."]
-    try:
-        counts = get_store().counts()
-        lines.append(f"База: судов {counts.get('vessels', 0)}, позиций "
-                     f"{counts.get('positions', 0)}, визитов {counts.get('visits', 0)}.")
-    except Exception:
-        pass
-    lines.append(f"Журнал бота: data/bot_run.log — смотрите /log.")
-    await message.answer("\n".join(lines))
-
-
 async def cmd_services(message: Message):
     """Вкладка «Сервисы»: те же ссылки, что в приложении."""
     lines = ["🛠 <b>Сервисы</b>", ""]
@@ -1947,25 +1631,8 @@ async def cmd_services(message: Message):
                       ("AIS Dispatcher", "https://www.aishub.net/ais-dispatcher")):
         lines.append(f'• <a href="{url}">{name}</a>')
     lines.append("")
-    lines.append("Карточка любого судна — /vessel MMSI или название; "
-                 "какие потоки включены — /sources.")
+    lines.append("Какие потоки включены — /sources.")
     await message.answer("\n".join(lines), disable_web_page_preview=True)
-
-
-async def cmd_log(message: Message):
-    """Вкладка «Журнал»: последние строки журнала бота."""
-    path = BASE_DIR / "data" / "bot_run.log"
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError as error:
-        await message.answer(f"📜 Журнал недоступен: {net.brief_error(error)}")
-        return
-    rows = [row.strip() for row in text.splitlines() if row.strip()][-25:]
-    body = "\n".join(html.escape(row) for row in rows) or "Журнал пуст."
-    if len(body) > 3400:
-        body = body[-3400:]
-    await message.answer(f"📜 <b>Журнал бота</b> (последние {len(rows)} строк)\n"
-                         f"<pre>{body}</pre>")
 
 
 async def fallback(message: Message):
@@ -1980,36 +1647,22 @@ def make_dispatcher() -> Tuple[Bot, Dispatcher]:
     dp.message.register(cmd_start, CommandStart())
     dp.message.register(cmd_help, Command("help"))
     dp.message.register(cmd_plan, Command("plan"))
-    dp.message.register(cmd_expected, Command("expected"))
     dp.message.register(cmd_sea, Command("sea"))
-    dp.message.register(cmd_port, Command("port"))
-    dp.message.register(cmd_all, Command("all"))
     dp.message.register(cmd_visits, Command("visits"))
     dp.message.register(cmd_history, Command("history"))
-    dp.message.register(cmd_alerts, Command("alerts"))
-    dp.message.register(cmd_vessel, Command("vessel"))
-    dp.message.register(cmd_map, Command("map"))
     dp.message.register(cmd_sources, Command("sources"))
     dp.message.register(cmd_connection, Command("connection"))
     dp.message.register(cmd_filters, Command("filters"))
-    dp.message.register(cmd_telegram, Command("status"))
     dp.message.register(cmd_services, Command("services"))
-    dp.message.register(cmd_log, Command("log"))
     # кнопки меню — те же пункты, что вкладки в приложении
-    dp.message.register(cmd_map, F.text == MAP_BUTTON)
-    dp.message.register(cmd_all, F.text == ALL_BUTTON)
     dp.message.register(cmd_sea, F.text == SEA_BUTTON)
     dp.message.register(cmd_plan, F.text == PLAN_BUTTON)
     dp.message.register(cmd_visits, F.text == VISITS_BUTTON)
     dp.message.register(cmd_history, F.text == HISTORY_BUTTON)
-    dp.message.register(cmd_expected, F.text == EXPECTED_BUTTON)
-    dp.message.register(cmd_alerts, F.text == ALERTS_BUTTON)
     dp.message.register(cmd_sources, F.text == SOURCES_BUTTON)
     dp.message.register(cmd_connection, F.text == CONNECTION_BUTTON)
     dp.message.register(cmd_filters, F.text == FILTERS_BUTTON)
-    dp.message.register(cmd_telegram, F.text == TELEGRAM_BUTTON)
     dp.message.register(cmd_services, F.text == SERVICES_BUTTON)
-    dp.message.register(cmd_log, F.text == LOG_BUTTON)
     dp.message.register(handle_port, F.text.in_(DEFAULT_PORT_NAMES))
     dp.message.register(fallback)
     return bot, dp
@@ -2017,21 +1670,13 @@ def make_dispatcher() -> Tuple[Bot, Dispatcher]:
 
 BOT_COMMANDS: List[Tuple[str, str]] = [
     ("start", "клавиатура портов и меню"),
-    ("map", "карта с судами"),
-    ("all", "все суда в базе"),
     ("sea", "кто сейчас в море"),
     ("plan", "прогноз 4 дня: приход, стоянка, выход"),
-    ("port", "кто в портах и на рейде"),
     ("visits", "стоянки сейчас"),
     ("history", "история стоянок"),
-    ("expected", "ожидаемые прибытия"),
-    ("alerts", "журнал алертов"),
-    ("vessel", "карточка судна по MMSI или названию"),
     ("connection", "какие каналы и ключи настроены"),
     ("filters", "текущие фильтры и пороги"),
-    ("status", "состояние бота, чаты, база"),
     ("services", "сервисы и ссылки для проверки судов"),
-    ("log", "последние строки журнала"),
     ("sources", "подключения и источники"),
     ("help", "справка"),
 ]
@@ -2106,12 +1751,10 @@ async def run_bot():
     bot, dp = make_dispatcher()
     await publish_commands(bot)
     ingesting = start_ingest()
-    watcher = asyncio.create_task(expected_watcher(bot))
     logging.info("Ship Radar Bot запущен, ожидаю сообщения.")
     try:
         await dp.start_polling(bot, skip_updates=True)
     finally:
-        watcher.cancel()
         await bot.session.close()
         if ingesting:
             try:
