@@ -1,4 +1,8 @@
-"""Telegram-бот Ship Tracker.
+"""Telegram-бот Ship Tracker — отдельная папка для запуска без окна.
+
+Запуск: `python telegram_bot/bot.py` из корня проекта или из этой папки.
+Окно приложения не нужно: бот сам принимает AIS, если окно не запущено,
+поэтому его можно поставить на сервер и держать там постоянно.
 
 Сценарий:
 1. /start — приветствие и клавиатура с портами.
@@ -36,10 +40,19 @@ from aiogram.enums import ParseMode
 from aiogram.filters import Command, CommandStart
 from aiogram.types import FSInputFile, Message, ReplyKeyboardMarkup
 from aiogram.utils.keyboard import ReplyKeyboardBuilder
+
+# Модули, база и настройки остаются в ship_tracker/ — бот живёт в отдельной
+# папке, но работает с тем же кодом и той же базой, что и окно.
+# Папку добавляем до импорта модулей приложения: иначе `net`, `core` и `geo`
+# не найдутся при запуске из другой папки и с сервера.
+BASE_DIR = (Path(sys.executable).resolve().parent
+            if getattr(sys, "frozen", False)
+            else Path(__file__).resolve().parent.parent / "ship_tracker")
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
 import net
 
-BASE_DIR = (Path(sys.executable).resolve().parent
-            if getattr(sys, "frozen", False) else Path(__file__).resolve().parent)
 CONFIG_PATH = BASE_DIR / "data" / "config.json"
 DB_PATH = BASE_DIR / "data" / "ship_tracker.db"
 PHOTO_DIR = BASE_DIR / "data" / "photos"

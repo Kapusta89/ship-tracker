@@ -12,7 +12,7 @@ if errorlevel 1 goto failed
 echo.
 echo Запускаю бота. Остановить — Ctrl+C.
 echo.
-"%PY%" -X utf8 telegram_bot.py %*
+"%PY%" -X utf8 "%~dp0..\telegram_bot\bot.py" %*
 set "CODE=%ERRORLEVEL%"
 if not "%CODE%"=="0" (
     echo.

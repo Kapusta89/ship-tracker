@@ -42,7 +42,7 @@ if str(APP_DIR) not in sys.path:
 
 # Версия видна в заголовке окна и на вкладке «Подключение»: так сразу ясно,
 # запущена ли текущая копия или где-то лежит старая сборка.
-APP_VERSION = "2026.12.83"
+APP_VERSION = "2026.12.84"
 # Открытая карточка сама перезапрашивает источники по своему судну: не чаще.
 AUTO_REFRESH_SECONDS = 60.0
 
@@ -958,7 +958,7 @@ class App:
         self.core.on_service_status = self._on_service_status
         # когда источники ответили на стартовое обновление — обновить экран
         self.core.on_refresh = lambda: self.events.put(("refresh", None))
-        # бот Telegram — отдельный процесс telegram_bot.py, поднимается при старте
+        # бот Telegram — отдельный процесс telegram_bot/bot.py, поднимается при старте
         self.bot_process = None
         self._targets = {}
         self._banner_job = None
@@ -5475,7 +5475,7 @@ class App:
     def start_bot(self, restart=False):
         """Поднимает полного бота отдельным процессом — при открытии приложения.
 
-        Бот тот же, что запускают руками (telegram_bot.py): его кнопки
+        Бот тот же, что запускают руками (telegram_bot/bot.py): его кнопки
         повторяют вкладки приложения, а данные он берёт из общей базы. Если
         бот уже запущен — руками или прошлым окном — data/bot.lock у него,
         и новый процесс молча выйдет: второго поллера не будет.
@@ -5502,9 +5502,10 @@ class App:
             # PID окна в аргументах: бот сам выйдет, если окно закроют, и не
             # останется сиротой с занятыми data/bot.lock и data/feed.lock
             self.bot_process = subprocess.Popen(
-                [sys.executable, "-X", "utf8", str(APP_DIR / "telegram_bot.py"),
+                [sys.executable, "-X", "utf8",
+                 str(APP_DIR.parent / "telegram_bot" / "bot.py"),
                  "--parent-pid", str(os.getpid())],
-                cwd=str(APP_DIR), stdout=handle, stderr=subprocess.STDOUT,
+                cwd=str(APP_DIR.parent), stdout=handle, stderr=subprocess.STDOUT,
                 creationflags=flags)
             # у дочернего процесса свой дескриптор — родителю файл больше не нужен
             handle.close()

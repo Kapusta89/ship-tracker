@@ -65,7 +65,7 @@
 
     %LOCALAPPDATA%\ShipTracker\venv\Scripts\python.exe -X utf8 ship_tracker.py
     %LOCALAPPDATA%\ShipTracker\venv\Scripts\python.exe -X utf8 ship_tracker.py --headless --minutes 60
-    %LOCALAPPDATA%\ShipTracker\venv\Scripts\python.exe -X utf8 telegram_bot.py
+    %LOCALAPPDATA%\ShipTracker\venv\Scripts\python.exe -X utf8 telegram_bot\bot.py
 
 В PowerShell те же команды пишутся с `.\`:
 
@@ -491,7 +491,7 @@ Telegram (кнопка «/»):
 /port-стоянках не показываются — в сообщении подписано, сколько строк скрыто.
 
 **Бот поднимается сам при открытии приложения** и закрывается вместе с ним:
-приложение запускает `telegram_bot.py` отдельным процессом, если задан токен
+приложение запускает `telegram_bot/bot.py` отдельным процессом, если задан токен
 и включена галочка «принимать команды». Если бот уже запущен руками или
 другим окном, новый процесс видит `data/bot.lock` и молча выходит — второго
 поллера не бывает.
@@ -868,7 +868,6 @@ Open Waters работают без ключа. Если статусы «на �
       analysis.py            признаки: флаг, тёмные периоды AIS, рейд, цикл заходов, осадка
       cargo.py               оценка груза по осадке и габаритам корпуса
       forecast.py            прогноз пути на 3 дня: в наш порт или по курсу
-      telegram_bot.py        бот: порт → суда в этот порт, карточки, автообновление
       mapimage.py            карта-картинка для бота (/map и кнопка «Карта»)
       store.py               SQLite: суда, позиции, визиты
       env.bat                проверка Python и сборка окружения (вызывают run/bot/setup)
@@ -876,6 +875,9 @@ Open Waters работают без ключа. Если статусы «на �
       diagnose.py            проверки для check.bat: tkinter, пакеты, ключи, сеть
       data/                  настройки и база (не коммитятся)
     open_ship_tracker.py     запуск приложения из корня
+    telegram_bot/            бот отдельной папкой: можно держать на сервере
+      bot.py                 бот: порт → суда в этот порт, карточки, автообновление
+      README.md              запуск бота на сервере без окна
     ship_tracker/README.md   подробное описание, каналы данных и лимиты
 
 ## Какие суда показываются
