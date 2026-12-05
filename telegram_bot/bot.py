@@ -64,7 +64,6 @@ LOCK_PATH = BASE_DIR / "data" / "bot.lock"
 MAP_PATH = BASE_DIR / "data" / "map.png"
 
 CAPTION_LIMIT = 1024
-SEA_BUTTON = "🌊 В море"
 VISITS_BUTTON = "⚓ Стоянки"
 HISTORY_BUTTON = "🕘 История стоянок"
 PLAN_BUTTON = "📅 Прогноз 4 дня"
@@ -75,7 +74,7 @@ SERVICES_BUTTON = "🛠 Сервисы"
 
 # Пункты меню — те же, что вкладки в приложении (порядок как у вкладок)
 MENU_BUTTONS: List[str] = [
-    SEA_BUTTON, PLAN_BUTTON, VISITS_BUTTON, HISTORY_BUTTON,
+    PLAN_BUTTON, VISITS_BUTTON, HISTORY_BUTTON,
     CONNECTION_BUTTON, FILTERS_BUTTON, SERVICES_BUTTON, SOURCES_BUTTON,
 ]
 
@@ -734,7 +733,7 @@ def _fetch_photo(vessel: dict) -> Optional[Path]:
 REFRESH_SECONDS = 120
 # Один чат — один открытый порт: что показано, из каких сообщений состоит.
 _chats: dict = {}
-# Карточки, открытые из остальных разделов («В море», «Стоянки» и т.д.).
+# Карточки, открытые из остальных разделов («Стоянки», «История» и т.д.).
 # Списки там не перерисовываются, поэтому карточка живёт сама до закрытия.
 _tab_cards: dict = {}
 
@@ -1042,7 +1041,7 @@ async def cmd_start(message: Message):
         "🛳 <b>Ship Radar Bot</b>\n\n"
         "Выберите порт — покажу список судов, которые в него идут.\n"
         "Нажмите судно в списке — откроется его карточка с описанием.\n"
-        "Ниже меню: в море, прогноз 4 дня, стоянки, история стоянок, "
+        "Ниже меню: прогноз 4 дня, стоянки, история стоянок, "
         "подключение, фильтры, сервисы, источники.",
         reply_markup=make_port_keyboard(),
     )
@@ -1062,7 +1061,6 @@ async def cmd_help(message: Message):
         "(в наш порт или по текущему курсу).\n"
         "Список обновляется сам каждые 2 минуты, открытая карточка — тоже.\n"
         "При выборе другого порта прошлый список и карточка удаляются.\n\n"
-        "🌊 /sea — кто сейчас в море: скорость, расстояние и прибытие.\n"
         "⚓ /visits — открытые стоянки сейчас (приход и длительность).\n"
         "🕘 /history — история завершённых стоянок по портам.\n"
         "📅 /plan — прогноз на 4 дня: путь до порта, стоянка и выход в море.\n"
@@ -1200,47 +1198,6 @@ def _port_lines(vessels: List[dict], core, per_port: int = 12) -> List[str]:
         if len(items) > per_port:
             lines.append(f"…и ещё {len(items) - per_port}")
     return lines
-
-
-async def cmd_sea(message: Message):
-    """Суда в море прямо сейчас: позиции из всех каналов AIS."""
-    core = get_core()
-    try:
-        vessels = await asyncio.to_thread(core.sea_vessels, 500)
-        silent = await asyncio.to_thread(core.sea_without_position, 500)
-    except Exception as error:
-        await message.answer(f"Список судов в море недоступен: {net.brief_error(error)}")
-        return
-    config = reload_config()
-    # В приложении вкладка «В море» показывает только актуальные позиции —
-    # в боте то же правило.
-    stale_count = sum(1 for vessel in vessels if _is_stale(vessel, config))
-    vessels = [vessel for vessel in vessels if not _is_stale(vessel, config)]
-    moved = sum(1 for vessel in vessels if vessel.get("underway"))
-    lines = ["🌊 <b>Суда в море сейчас</b>",
-             f"Всего: <b>{len(vessels)}</b> (под ходом {moved}, "
-             f"на рейде/якоре {len(vessels) - moved})."
-             + (f" Устаревших позиций скрыто: {stale_count}." if stale_count else ""),
-             "Позиции собраны всеми каналами: AISStream, Open Waters, снимок района "
-             "(включая Средиземное море) и глобальное слежение по MMSI. Сюда попадают "
-             "и суда с нашим портом в Destination за 1000 км от него."]
-    shown = vessels[:LIST_LIMIT]
-    lines += _name_lines(shown)
-    if len(vessels) > len(shown):
-        lines.append(f"…и ещё {len(vessels) - len(shown)}")
-    if not vessels:
-        lines.append("Сейчас ни у одного связанного судна нет свежей позиции вне порта: "
-                     "они могут стоять в порту или не передавать AIS.")
-    if silent:
-        names = [html.escape(str(vessel.get("name") or vessel.get("mmsi"))) for vessel in silent[:10]]
-        lines.append("")
-        lines.append(f"📵 Без сигнала AIS: <b>{len(silent)}</b> — " + ", ".join(names)
-                     + ("…" if len(silent) > 10 else ""))
-    if shown:
-        lines.append("")
-        lines.append("Нажмите судно под списком — покажу его карточку.")
-    await message.answer("\n".join(lines), disable_web_page_preview=True,
-                         reply_markup=list_keyboard(shown))
 
 
 async def cmd_plan(message: Message):
@@ -1711,7 +1668,6 @@ def make_dispatcher() -> Tuple[Bot, Dispatcher]:
     dp.message.register(cmd_start, CommandStart())
     dp.message.register(cmd_help, Command("help"))
     dp.message.register(cmd_plan, Command("plan"))
-    dp.message.register(cmd_sea, Command("sea"))
     dp.message.register(cmd_visits, Command("visits"))
     dp.message.register(cmd_history, Command("history"))
     dp.message.register(cmd_sources, Command("sources"))
@@ -1719,7 +1675,6 @@ def make_dispatcher() -> Tuple[Bot, Dispatcher]:
     dp.message.register(cmd_filters, Command("filters"))
     dp.message.register(cmd_services, Command("services"))
     # кнопки меню — те же пункты, что вкладки в приложении
-    dp.message.register(cmd_sea, F.text == SEA_BUTTON)
     dp.message.register(cmd_plan, F.text == PLAN_BUTTON)
     dp.message.register(cmd_visits, F.text == VISITS_BUTTON)
     dp.message.register(cmd_history, F.text == HISTORY_BUTTON)
@@ -1737,7 +1692,6 @@ def make_dispatcher() -> Tuple[Bot, Dispatcher]:
 
 BOT_COMMANDS: List[Tuple[str, str]] = [
     ("start", "клавиатура портов и меню"),
-    ("sea", "кто сейчас в море"),
     ("plan", "прогноз 4 дня: приход, стоянка, выход"),
     ("visits", "стоянки сейчас"),
     ("history", "история стоянок"),
