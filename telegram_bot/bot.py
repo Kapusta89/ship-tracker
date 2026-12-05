@@ -6,11 +6,13 @@
 
 Сценарий:
 1. /start — приветствие и клавиатура с портами.
-2. Нажали порт — бот показывает все суда, которые идут в этот порт.
-   Карточка судна содержит те же данные, что и в приложении: флаг, тип,
-   назначение, скорость, габариты, курс, осадку, координаты, время
-   обновления, расчёт прибытия, заявленный ETA, стоянку и оценку груза.
-3. Выбрали другой порт — прошлая выдача удаляется из чата.
+2. Нажали порт — бот показывает список судов, которые идут в этот порт,
+   без подробностей: только названия.
+3. Нажали судно в списке — открывается его карточка с теми же данными, что
+   и в приложении: флаг, тип, назначение, скорость, габариты, курс, осадку,
+   координаты, время обновления, расчёт прибытия, заявленный ETA, стоянку и
+   оценку груза. Кнопка «К списку судов» возвращает к списку.
+4. Выбрали другой порт — прошлый список и открытая карточка удаляются.
 4. Любое другое сообщение — снова клавиатура с портами.
 
 Данные берутся из той же базы, что и приложение (data/ship_tracker.db).
@@ -38,7 +40,8 @@ from aiogram import Bot, Dispatcher, F, types
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.filters import Command, CommandStart
-from aiogram.types import FSInputFile, Message, ReplyKeyboardMarkup
+from aiogram.types import (FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup,
+                           Message, ReplyKeyboardMarkup)
 from aiogram.utils.keyboard import ReplyKeyboardBuilder
 
 # Модули, база и настройки остаются в ship_tracker/ — бот живёт в отдельной
@@ -733,20 +736,55 @@ REFRESH_SECONDS = 120
 _chats: dict = {}
 
 
-def header_text(port_name: str, vessels: List[dict]) -> str:
+# Сколько судов попадает в список порта: кнопка на каждое судно, иначе
+# клавиатура вырастает на весь экран.
+LIST_LIMIT = 40
+
+
+def list_text(port_name: str, vessels: List[dict]) -> str:
+    """Список судов порта: только названия, подробности — в карточке."""
+    # без MMSI судно не открыть кнопкой — и в списке ему не место
+    vessels = [vessel for vessel in vessels if vessel.get("mmsi")]
     store_module = _import("store")
     moments = [store_module.parse_iso(v.get("updated_at")) for v in vessels]
     moments = [m for m in moments if m]
     lines = [f"📍 <b>Порт {port_name}</b>",
-             f"Всего судов: <b>{len(vessels)}</b>"]
+             f"Идут в порт: <b>{len(vessels)}</b>"]
     if not vessels:
         lines.append("Судов, идущих в этот порт, сейчас нет.")
+    for index, vessel in enumerate(vessels[:LIST_LIMIT], 1):
+        name = html.escape(str(vessel.get("name") or f"MMSI {vessel.get('mmsi')}"))
+        lines.append(f"{index}. {name}")
+    if len(vessels) > LIST_LIMIT:
+        lines.append(f"…и ещё {len(vessels) - LIST_LIMIT}")
+    if vessels:
+        lines.append("")
+        lines.append("Нажмите судно под списком — покажу его карточку.")
     if moments:
         lines.append(f"Данные AIS: {max(moments):%d.%m %H:%M} · "
                      f"обновлено {datetime.now():%H:%M:%S}")
     else:
         lines.append(f"Обновлено {datetime.now():%H:%M:%S}")
     return "\n".join(lines)
+
+
+def list_keyboard(vessels: List[dict]) -> Optional[InlineKeyboardMarkup]:
+    """Кнопки судов под списком — по одной в ряд, с номером из списка."""
+    rows = []
+    for index, vessel in enumerate(vessels[:LIST_LIMIT], 1):
+        mmsi = str(vessel.get("mmsi") or "")
+        if not mmsi:
+            continue
+        name = str(vessel.get("name") or f"MMSI {mmsi}")
+        rows.append([InlineKeyboardButton(text=f"{index}. {name[:54]}",
+                                          callback_data=f"v:{mmsi}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+
+
+def back_keyboard() -> InlineKeyboardMarkup:
+    """Возврат от карточки судна к списку порта."""
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="↩ К списку судов", callback_data="back")]])
 
 
 def vessel_text(vessel: dict, core) -> str:
@@ -761,17 +799,6 @@ def vessel_text(vessel: dict, core) -> str:
                 f"Скорость: {vessel.get('sog') or 0} уз\n"
                 f"Размеры: {size_text(vessel)}\n"
                 f"Координаты: {vessel.get('lat')}, {vessel.get('lon')}")
-
-
-async def load_photos(vessels: List[dict]) -> List[Optional[Path]]:
-    """Фото пачкой, но не больше 4 запросов одновременно."""
-    limit = asyncio.Semaphore(4)
-
-    async def one(vessel):
-        async with limit:
-            return await asyncio.to_thread(_fetch_photo, vessel)
-
-    return await asyncio.gather(*(one(v) for v in vessels))
 
 
 def split_message(text: str, limit: int = 3900) -> List[str]:
@@ -813,8 +840,12 @@ def item_ids(item: dict) -> List[int]:
 
 
 async def send_vessel(bot: Bot, chat_id: int, vessel: dict, core,
-                      photo: Optional[Path] = None) -> dict:
-    """Отправляет фото и карточку целиком, при нехватке места — частями."""
+                      photo: Optional[Path] = None,
+                      markup: Optional[InlineKeyboardMarkup] = None) -> dict:
+    """Отправляет фото и карточку целиком, при нехватке места — частями.
+
+    Кнопки (возврат к списку) вешаются на последнее сообщение карточки.
+    """
     text = vessel_text(vessel, core)
     parts = split_message(text)
     item = {"photo": None, "texts": []}
@@ -823,7 +854,8 @@ async def send_vessel(bot: Bot, chat_id: int, vessel: dict, core,
         try:
             sent = await bot.send_photo(chat_id=chat_id,
                                         photo=types.FSInputFile(str(photo)),
-                                        caption=caption)
+                                        caption=caption,
+                                        reply_markup=markup if caption is not None else None)
             item["photo"] = sent.message_id
             remember(chat_id, sent)
             if caption is not None:
@@ -831,23 +863,27 @@ async def send_vessel(bot: Bot, chat_id: int, vessel: dict, core,
         except Exception as error:
             log.warning("Фото %s не отправлено: %s", vessel.get("name"), error)
 
-    for part in parts:
-        sent = await bot.send_message(chat_id, part, disable_web_page_preview=True)
+    for index, part in enumerate(parts):
+        last = index == len(parts) - 1
+        sent = await bot.send_message(chat_id, part, disable_web_page_preview=True,
+                                      reply_markup=markup if last else None)
         item["texts"].append(sent.message_id)
         remember(chat_id, sent)
     return item
 
 
-async def update_vessel(bot: Bot, chat_id: int, item: dict, vessel: dict, core) -> None:
+async def update_vessel(bot: Bot, chat_id: int, item: dict, vessel: dict, core,
+                        markup: Optional[InlineKeyboardMarkup] = None) -> None:
     """Переписывает карточку на месте: позиция, скорость, прогноз, ETA."""
     text = vessel_text(vessel, core)
     parts = split_message(text)
 
-    async def edit(message_id, part):
+    async def edit(message_id, part, keyboard=None):
         try:
             await bot.edit_message_text(text=part, chat_id=chat_id,
                                         message_id=message_id,
-                                        disable_web_page_preview=True)
+                                        disable_web_page_preview=True,
+                                        reply_markup=keyboard)
         except Exception as error:
             if "not modified" not in str(error).lower():
                 raise
@@ -859,7 +895,8 @@ async def update_vessel(bot: Bot, chat_id: int, item: dict, vessel: dict, core) 
                 try:
                     await bot.edit_message_caption(chat_id=chat_id,
                                                    message_id=item["photo"],
-                                                   caption=parts[0])
+                                                   caption=parts[0],
+                                                   reply_markup=markup)
                 except Exception as error:
                     if "not modified" not in str(error).lower():
                         raise
@@ -871,14 +908,17 @@ async def update_vessel(bot: Bot, chat_id: int, item: dict, vessel: dict, core) 
                                                caption="")
             except Exception:
                 pass
-        for message_id, part in zip(ids, parts):
-            await edit(message_id, part)
+        for index, (message_id, part) in enumerate(zip(ids, parts)):
+            await edit(message_id, part,
+                       markup if index == len(parts) - 1 else None)
         for message_id in ids[len(parts):]:
             await try_delete(bot, chat_id, message_id)
             forget_message(chat_id, message_id)
         item["texts"] = ids[:len(parts)]
-        for part in parts[len(ids):]:
-            sent = await bot.send_message(chat_id, part, disable_web_page_preview=True)
+        for offset, part in enumerate(parts[len(ids):]):
+            last = len(ids) + offset == len(parts) - 1
+            sent = await bot.send_message(chat_id, part, disable_web_page_preview=True,
+                                          reply_markup=markup if last else None)
             item["texts"].append(sent.message_id)
             remember(chat_id, sent)
     except Exception as error:
@@ -899,8 +939,32 @@ def cancel_refresher(chat_id: int) -> None:
         state["task"].cancel()
 
 
+def _vessel_by_mmsi(mmsi: str, state: Optional[dict] = None) -> Optional[dict]:
+    """Судно по MMSI: сначала из показанного списка, потом из базы."""
+    for vessel in (state or {}).get("vessels") or []:
+        if str(vessel.get("mmsi")) == mmsi:
+            return vessel
+    try:
+        return get_store().vessel(mmsi)
+    except Exception:
+        return None
+
+
+async def drop_card(bot: Bot, chat_id: int, state: Optional[dict] = None) -> None:
+    """Убирает открытую карточку: в чате остаётся только список порта."""
+    state = state if state is not None else _chats.get(chat_id)
+    if not state:
+        return
+    card = state.pop("card", None)
+    if not card:
+        return
+    for message_id in item_ids(card.get("item") or {}):
+        await try_delete(bot, chat_id, message_id)
+        forget_message(chat_id, message_id)
+
+
 async def refresher(bot: Bot, chat_id: int, port_name: str) -> None:
-    """Каждые две минуты обновляет карточки по свежим данным AIS."""
+    """Каждые две минуты обновляет список порта и открытую карточку."""
     while True:
         await asyncio.sleep(REFRESH_SECONDS)
         state = _chats.get(chat_id)
@@ -914,36 +978,28 @@ async def refresher(bot: Bot, chat_id: int, port_name: str) -> None:
         state = _chats.get(chat_id)
         if not state or state.get("port") != port_name:
             return
-        core = get_core()
+        state["vessels"] = vessels
 
         try:
-            await bot.edit_message_text(chat_id=chat_id, message_id=state["header"],
-                                        text=header_text(port_name, vessels))
+            await bot.edit_message_text(chat_id=chat_id, message_id=state["list"],
+                                        text=list_text(port_name, vessels),
+                                        reply_markup=list_keyboard(vessels),
+                                        disable_web_page_preview=True)
         except Exception as error:
             if "not modified" not in str(error).lower():
-                log.info("Заголовок порта %s не обновлён: %s", port_name, error)
+                log.info("Список порта %s не обновлён: %s", port_name, error)
 
-        by_mmsi = {str(v.get("mmsi")): v for v in vessels}
-        for mmsi in list(state["items"]):
-            if mmsi not in by_mmsi:
-                item = state["items"].pop(mmsi)
-                for mid in item_ids(item):
-                    if mid:
-                        await try_delete(bot, chat_id, mid)
-                        forget_message(chat_id, mid)
-
-        existing = [v for v in vessels if str(v.get("mmsi")) in state["items"]]
-        if existing:
-            await asyncio.gather(*(update_vessel(bot, chat_id,
-                                                 state["items"][str(v["mmsi"])], v, core)
-                                   for v in existing))
-
-        for vessel in vessels:
-            mmsi = str(vessel.get("mmsi"))
-            if mmsi in state["items"]:
-                continue
-            photo = await asyncio.to_thread(_fetch_photo, vessel)
-            state["items"][mmsi] = await send_vessel(bot, chat_id, vessel, core, photo)
+        card = state.get("card")
+        if not card:
+            continue
+        # судно ушло из списка — и карточка больше не нужна
+        vessel = next((v for v in vessels
+                       if str(v.get("mmsi")) == card["mmsi"]), None)
+        if vessel is None:
+            await drop_card(bot, chat_id, state)
+            continue
+        await update_vessel(bot, chat_id, card["item"], vessel, get_core(),
+                            markup=back_keyboard())
 
 
 # ── обработчики ────────────────────────────────────────────────────────────
@@ -962,7 +1018,8 @@ async def cmd_start(message: Message):
         return
     sent = await message.answer(
         "🛳 <b>Ship Radar Bot</b>\n\n"
-        "Выберите порт — покажу все суда, которые в него идут.\n"
+        "Выберите порт — покажу список судов, которые в него идут.\n"
+        "Нажмите судно в списке — откроется его карточка с описанием.\n"
         "Ниже меню: в море, прогноз 4 дня, стоянки, история стоянок, "
         "подключение, фильтры, сервисы, источники.",
         reply_markup=make_port_keyboard(),
@@ -974,12 +1031,14 @@ async def cmd_help(message: Message):
     await message.answer(
         "🆘 <b>Справка</b>\n\n"
         "Кнопки меню — те же пункты, что вкладки в приложении.\n"
-        "Нажмите кнопку порта — бот покажет все суда, идущие в этот порт, "
-        "с теми же данными, что и в приложении.\n"
+        "Нажмите кнопку порта — бот покажет список судов, идущих в этот порт, "
+        "без описаний: только названия.\n"
+        "Нажмите судно в списке — откроется его карточка с теми же данными, "
+        "что и в приложении. Кнопка «К списку судов» возвращает к списку.\n"
         "В карточке есть маршрут: текущие координаты и прогноз на 3 дня "
         "(в наш порт или по текущему курсу).\n"
-        "Карточки обновляются сами каждые 2 минуты.\n"
-        "При выборе другого порта прошлый список удаляется.\n\n"
+        "Список обновляется сам каждые 2 минуты, открытая карточка — тоже.\n"
+        "При выборе другого порта прошлый список и карточка удаляются.\n\n"
         "🌊 /sea — кто сейчас в море: скорость, расстояние и прибытие.\n"
         "⚓ /visits — открытые стоянки сейчас (приход и длительность).\n"
         "🕘 /history — история завершённых стоянок по портам.\n"
@@ -1008,21 +1067,55 @@ async def handle_port(message: Message):
     await try_delete(bot, chat_id, message.message_id)
 
     vessels = await asyncio.to_thread(get_vessels_for_port, port_name)
-    core = get_core()
 
-    sent = await message.answer(header_text(port_name, vessels),
-                                reply_markup=make_port_keyboard())
+    sent = await message.answer(list_text(port_name, vessels),
+                                reply_markup=list_keyboard(vessels),
+                                disable_web_page_preview=True)
     remember(chat_id, sent)
-    state = {"port": port_name, "header": sent.message_id, "items": {}, "task": None}
+    state = {"port": port_name, "list": sent.message_id,
+             "vessels": vessels, "card": None, "task": None}
     _chats[chat_id] = state
-
-    photos = await load_photos(vessels)
-    for vessel, photo in zip(vessels, photos):
-        item = await send_vessel(bot, chat_id, vessel, core, photo)
-        state["items"][str(vessel.get("mmsi"))] = item
-
-    # дальше карточки живут своей жизнью: позиция и скорость обновляются сами
+    # дальше список и открытая карточка живут своей жизнью
     state["task"] = asyncio.create_task(refresher(bot, chat_id, port_name))
+
+
+async def on_vessel_button(query: types.CallbackQuery):
+    """Нажали судно в списке порта — показываем его карточку с описанием."""
+    data = query.data or ""
+    mmsi = data[2:]
+    chat_id = query.message.chat.id
+    state = _chats.get(chat_id)
+    vessel = await asyncio.to_thread(_vessel_by_mmsi, mmsi, state)
+    if not vessel:
+        await query.answer("Судна уже нет в списке — откройте порт заново",
+                           show_alert=True)
+        return
+    await query.answer()
+    bot = query.bot
+    if state is None:
+        # бот перезапускали: списка в памяти нет, но карточку покажем
+        state = {"port": None, "list": None, "vessels": [],
+                 "card": None, "task": None}
+        _chats[chat_id] = state
+    await drop_card(bot, chat_id, state)
+    photo = await asyncio.to_thread(_fetch_photo, vessel)
+    item = await send_vessel(bot, chat_id, vessel, get_core(), photo,
+                             markup=back_keyboard())
+    state["card"] = {"mmsi": mmsi, "item": item}
+
+
+async def on_back_button(query: types.CallbackQuery):
+    """«К списку судов»: карточка закрывается, список остаётся."""
+    chat_id = query.message.chat.id
+    state = _chats.get(chat_id)
+    await query.answer()
+    if state and state.get("card"):
+        await drop_card(query.bot, chat_id, state)
+        return
+    try:
+        await query.message.delete()
+    except Exception:
+        pass
 
 
 def _expected_lines(rows) -> list:
@@ -1664,6 +1757,9 @@ def make_dispatcher() -> Tuple[Bot, Dispatcher]:
     dp.message.register(cmd_filters, F.text == FILTERS_BUTTON)
     dp.message.register(cmd_services, F.text == SERVICES_BUTTON)
     dp.message.register(handle_port, F.text.in_(DEFAULT_PORT_NAMES))
+    # кнопки под списком порта: карточка судна и возврат к списку
+    dp.callback_query.register(on_vessel_button, F.data.startswith("v:"))
+    dp.callback_query.register(on_back_button, F.data == "back")
     dp.message.register(fallback)
     return bot, dp
 
