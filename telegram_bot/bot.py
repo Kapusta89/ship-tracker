@@ -734,6 +734,9 @@ def _fetch_photo(vessel: dict) -> Optional[Path]:
 REFRESH_SECONDS = 120
 # Один чат — один открытый порт: что показано, из каких сообщений состоит.
 _chats: dict = {}
+# Карточки, открытые из остальных разделов («В море», «Стоянки» и т.д.).
+# Списки там не перерисовываются, поэтому карточка живёт сама до закрытия.
+_tab_cards: dict = {}
 
 
 # Сколько судов попадает в список порта: кнопка на каждое судно, иначе
@@ -766,6 +769,15 @@ def list_text(port_name: str, vessels: List[dict]) -> str:
     else:
         lines.append(f"Обновлено {datetime.now():%H:%M:%S}")
     return "\n".join(lines)
+
+
+def _name_lines(vessels: List[dict], start: int = 1) -> List[str]:
+    """Нумерованные названия: список без описаний, карточка — по нажатию."""
+    lines = []
+    for index, vessel in enumerate(vessels, start):
+        name = html.escape(str(vessel.get("name") or f"MMSI {vessel.get('mmsi')}"))
+        lines.append(f"{index}. {name}")
+    return lines
 
 
 def list_keyboard(vessels: List[dict]) -> Optional[InlineKeyboardMarkup]:
@@ -963,6 +975,16 @@ async def drop_card(bot: Bot, chat_id: int, state: Optional[dict] = None) -> Non
         forget_message(chat_id, message_id)
 
 
+async def drop_tab_card(bot: Bot, chat_id: int) -> None:
+    """Убирает карточку, открытую из остальных разделов."""
+    item = _tab_cards.pop(chat_id, None)
+    if not item:
+        return
+    for message_id in item_ids(item):
+        await try_delete(bot, chat_id, message_id)
+        forget_message(chat_id, message_id)
+
+
 async def refresher(bot: Bot, chat_id: int, port_name: str) -> None:
     """Каждые две минуты обновляет список порта и открытую карточку."""
     while True:
@@ -1034,7 +1056,8 @@ async def cmd_help(message: Message):
         "Нажмите кнопку порта — бот покажет список судов, идущих в этот порт, "
         "без описаний: только названия.\n"
         "Нажмите судно в списке — откроется его карточка с теми же данными, "
-        "что и в приложении. Кнопка «К списку судов» возвращает к списку.\n"
+        "что и в приложении. Кнопка «↩ К списку судов» возвращает к списку.\n"
+        "Так же во всех разделах: список без описаний, карточка — по нажатию.\n"
         "В карточке есть маршрут: текущие координаты и прогноз на 3 дня "
         "(в наш порт или по текущему курсу).\n"
         "Список обновляется сам каждые 2 минуты, открытая карточка — тоже.\n"
@@ -1092,25 +1115,32 @@ async def on_vessel_button(query: types.CallbackQuery):
         return
     await query.answer()
     bot = query.bot
-    if state is None:
-        # бот перезапускали: списка в памяти нет, но карточку покажем
-        state = {"port": None, "list": None, "vessels": [],
-                 "card": None, "task": None}
-        _chats[chat_id] = state
-    await drop_card(bot, chat_id, state)
     photo = await asyncio.to_thread(_fetch_photo, vessel)
-    item = await send_vessel(bot, chat_id, vessel, get_core(), photo,
-                             markup=back_keyboard())
-    state["card"] = {"mmsi": mmsi, "item": item}
+    in_port_list = any(str(item.get("mmsi")) == mmsi
+                       for item in (state or {}).get("vessels") or [])
+    if state and in_port_list:
+        # судно из списка порта: карточка живёт вместе со списком и обновляется
+        await drop_card(bot, chat_id, state)
+        item = await send_vessel(bot, chat_id, vessel, get_core(), photo,
+                                 markup=back_keyboard())
+        state["card"] = {"mmsi": mmsi, "item": item}
+        return
+    # остальные разделы: список не обновляется, карточка живёт до закрытия
+    await drop_tab_card(bot, chat_id)
+    _tab_cards[chat_id] = await send_vessel(bot, chat_id, vessel, get_core(), photo,
+                                            markup=back_keyboard())
 
 
 async def on_back_button(query: types.CallbackQuery):
-    """«К списку судов»: карточка закрывается, список остаётся."""
+    """«↩ К списку судов»: карточка закрывается, список остаётся."""
     chat_id = query.message.chat.id
     state = _chats.get(chat_id)
     await query.answer()
     if state and state.get("card"):
         await drop_card(query.bot, chat_id, state)
+        return
+    if _tab_cards.get(chat_id):
+        await drop_tab_card(query.bot, chat_id)
         return
     try:
         await query.message.delete()
@@ -1133,35 +1163,6 @@ def _expected_lines(rows) -> list:
                          f"ETA {row.get('eta') or '—'} · сигнал {heard}{tail}")
         if len(items) > 10:
             lines.append(f"  …и ещё {len(items) - 10}")
-    return lines
-
-
-def _sea_lines(vessels: List[dict], core) -> List[str]:
-    """Строки списка судов в море: курс, скорость, расстояние и прибытие."""
-    lines = []
-    for vessel in vessels:
-        try:
-            voyage = core.voyage(vessel) or {}
-        except Exception:
-            voyage = {}
-        name = html.escape(str(vessel.get("name") or vessel.get("mmsi") or "—"))
-        tail = html.escape(str(vessel.get("destination") or "—"))
-        sog = vessel.get("sog")
-        try:
-            speed = float(sog)
-        except (TypeError, ValueError):
-            speed = 0.0
-        tail += f" · {speed:.1f} уз" if speed > 0.5 else " · без хода"
-        distance = voyage.get("distance_km")
-        if distance is not None:
-            tail += f" · {round(distance)} км"
-        elif vessel.get("nearest_km") is not None:
-            tail += f" · {round(vessel['nearest_km'])} км от {vessel.get('nearest_port') or '—'}"
-        hours = voyage.get("hours")
-        eta = voyage.get("eta")
-        if hours is not None and eta is not None:
-            tail += f" · через {hours:.0f} ч ({eta:%d.%m %H:%M})"
-        lines.append(f"• <b>{name}</b> — {tail}")
     return lines
 
 
@@ -1223,9 +1224,10 @@ async def cmd_sea(message: Message):
              "Позиции собраны всеми каналами: AISStream, Open Waters, снимок района "
              "(включая Средиземное море) и глобальное слежение по MMSI. Сюда попадают "
              "и суда с нашим портом в Destination за 1000 км от него."]
-    lines += _sea_lines(vessels[:25], core)
-    if len(vessels) > 25:
-        lines.append(f"…и ещё {len(vessels) - 25}")
+    shown = vessels[:LIST_LIMIT]
+    lines += _name_lines(shown)
+    if len(vessels) > len(shown):
+        lines.append(f"…и ещё {len(vessels) - len(shown)}")
     if not vessels:
         lines.append("Сейчас ни у одного связанного судна нет свежей позиции вне порта: "
                      "они могут стоять в порту или не передавать AIS.")
@@ -1234,7 +1236,11 @@ async def cmd_sea(message: Message):
         lines.append("")
         lines.append(f"📵 Без сигнала AIS: <b>{len(silent)}</b> — " + ", ".join(names)
                      + ("…" if len(silent) > 10 else ""))
-    await message.answer("\n".join(lines), disable_web_page_preview=True)
+    if shown:
+        lines.append("")
+        lines.append("Нажмите судно под списком — покажу его карточку.")
+    await message.answer("\n".join(lines), disable_web_page_preview=True,
+                         reply_markup=list_keyboard(shown))
 
 
 async def cmd_plan(message: Message):
@@ -1313,43 +1319,21 @@ async def cmd_plan(message: Message):
         return
 
     ready = sum(1 for _, plan in rows if not plan.get("no_speed"))
+    shown = [vessel for vessel, _ in rows[:LIST_LIMIT]]
     lines = ["📅 <b>Прогноз на 4 дня</b>",
              f"Идут с моря в наши порты: <b>{len(rows)}</b> "
              f"(с подтверждённым ходом AIS: {ready}).",
-             "Всего до выхода = путь + лоцман + стоянка. Ход и курс — AIS, "
-             "стоянка — наши визиты, лоцман — медиана по визитам порта "
-             "(в скобках — сколько наблюдений); если наблюдений нет, лоцман не учтён.", ""]
-    for vessel, plan in rows[:25]:
-        name = html.escape(str(vessel.get("name") or f"MMSI {vessel.get('mmsi')}"))
-        mark = "≈" if plan.get("arrival_estimate") else ""
-        parts = [html.escape(str(plan.get("port_label") or plan.get("port") or "—"))]
-        if plan.get("no_speed"):
-            km = plan.get("approach_km")
-            parts.append(f"{km:.0f} км по прямой" if km else "нет позиции")
-            parts.append("нет хода AIS — время в пути не подтверждено")
-            lines.append(f"• <b>{name}</b> — " + " · ".join(parts))
-            continue
-        if plan.get("arrival_at"):
-            parts.append(f"в пути {forecast.duration_text(plan.get('arrival_hours'))}"
-                         f" ({mark}приход {plan['arrival_at']:%d.%m %H:%M})")
-        if plan.get("pilot_hours") is not None:
-            parts.append(f"лоцман {forecast.duration_text(plan.get('pilot_hours'))}"
-                         f" ({plan.get('pilot_samples')} набл.)")
-        else:
-            parts.append("лоцман: нет наблюдений")
-        parts.append(f"стоянка {forecast.duration_text(plan.get('stay_hours'))}")
-        if plan.get("total_hours") is not None:
-            parts.append(f"<b>всего до выхода {forecast.duration_text(plan.get('total_hours'))}</b>")
-        if plan.get("departure_at"):
-            parts.append(f"выход {plan['departure_at']:%d.%m %H:%M}")
-        lines.append(f"• <b>{name}</b> — " + " · ".join(parts))
-    if len(rows) > 25:
-        lines.append(f"…и ещё {len(rows) - 25}")
-    lines.append("")
-    text = "\n".join(lines)
-    if len(text) > 3800:
-        text = text[:3800] + "\n…"
-    await message.answer(text, disable_web_page_preview=True)
+             "Путь до порта, лоцман, стоянка и выход в море — в карточке судна.", ""]
+    if not rows:
+        lines.append("Сейчас никто не идёт с моря в наши порты.")
+    lines += _name_lines(shown)
+    if len(rows) > len(shown):
+        lines.append(f"…и ещё {len(rows) - len(shown)}")
+    if shown:
+        lines.append("")
+        lines.append("Нажмите судно под списком — покажу его карточку.")
+    await message.answer("\n".join(lines), disable_web_page_preview=True,
+                         reply_markup=list_keyboard(shown))
 
 
 def _fresh_limit_hours(config: dict) -> float:
@@ -1417,29 +1401,23 @@ async def cmd_visits(message: Message):
     groups: dict = {}
     for visit in current:
         groups.setdefault(str(visit.get("port") or "—"), []).append(visit)
+    shown: List[dict] = []
     for port, items in sorted(groups.items()):
         lines.append(f"<b>{html.escape(port)}</b> — {len(items)}")
         for visit in items[:15]:
             vessel = store.vessel(visit.get("mmsi")) or {}
-            name = html.escape(str(vessel.get("name") or f"MMSI {visit.get('mmsi')}"))
-            entered = _import("store").parse_iso(visit.get("entered_at"))
-            if entered is not None:
-                hours = (datetime.now() - entered).total_seconds() / 3600.0
-                tail = f"стоит {core_module.span_text(hours)}, с {entered:%d.%m %H:%M}"
-            else:
-                tail = "время входа неизвестно"
-            draft = visit.get("draft_in")
-            if draft:
-                tail += f", осадка {draft:g} м" if isinstance(draft, float) else f", осадка {draft} м"
-            cargo = visit.get("cargo_kind")
-            if cargo:
-                tail += f", {html.escape(str(cargo))}"
-            lines.append(f"  • <b>{name}</b> — {tail}")
+            name = str(vessel.get("name") or f"MMSI {visit.get('mmsi')}")
+            shown.append({"mmsi": visit.get("mmsi"), "name": name})
+            lines.append(f"  {len(shown)}. {html.escape(name)}")
         if len(items) > 15:
             lines.append(f"  …и ещё {len(items) - 15}")
     lines.append("")
+    if shown:
+        lines.append("Нажмите судно под списком — покажу его карточку "
+                     "с временем входа и осадкой.")
     lines.append("Источник — геозона порта по живому AIS; время идёт по часам.")
-    await message.answer("\n".join(lines), disable_web_page_preview=True)
+    await message.answer("\n".join(lines), disable_web_page_preview=True,
+                         reply_markup=list_keyboard(shown))
 
 
 async def cmd_history(message: Message):
@@ -1463,27 +1441,20 @@ async def cmd_history(message: Message):
         lines.append("")
     if not ended:
         lines.append("Завершённых стоянок пока нет — программа только начала наблюдение.")
+    shown: List[dict] = []
     for visit in ended[:20]:
         vessel = store.vessel(visit.get("mmsi")) or {}
-        name = html.escape(str(vessel.get("name") or f"MMSI {visit.get('mmsi')}"))
-        entered = store_module.parse_iso(visit.get("entered_at"))
-        left = store_module.parse_iso(visit.get("left_at"))
-        if entered is not None and left is not None:
-            stay = core_module.span_text((left - entered).total_seconds() / 3600.0)
-            when = f"{entered:%d.%m %H:%M} → {left:%d.%m %H:%M}"
-        else:
-            stay, when = "—", "—"
-        tail = [html.escape(str(visit.get("port") or "—")), when, stay]
-        draft_in, draft_out = visit.get("draft_in"), visit.get("draft_out")
-        if draft_in is not None or draft_out is not None:
-            tail.append(f"осадка {core_module.fmt_number(draft_in)} → "
-                        f"{core_module.fmt_number(draft_out)} м")
-        if visit.get("cargo_kind"):
-            tail.append(html.escape(str(visit["cargo_kind"])))
-        lines.append(f"• <b>{name}</b> — " + " · ".join(tail))
+        name = str(vessel.get("name") or f"MMSI {visit.get('mmsi')}")
+        shown.append({"mmsi": visit.get("mmsi"), "name": name})
+        lines.append(f"{len(shown)}. {html.escape(name)}")
     if len(ended) > 20:
         lines.append(f"…и ещё {len(ended) - 20}")
-    await message.answer("\n".join(lines), disable_web_page_preview=True)
+    if shown:
+        lines.append("")
+        lines.append("Нажмите судно под списком — покажу его карточку "
+                     "с приходом, уходом и осадкой.")
+    await message.answer("\n".join(lines), disable_web_page_preview=True,
+                         reply_markup=list_keyboard(shown))
 
 
 def _find_vessels(query: str) -> Tuple[Optional[dict], List[dict]]:
