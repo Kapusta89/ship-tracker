@@ -8,7 +8,7 @@
 |---|---|---|---|
 | Ship Tracker (исходное, Python) | `ship_tracker/ship_tracker.py` | **2026.12.91** | 2026-12-05 |
 | Ship Tracker для Windows | `ship_tracker.exe/ship_tracker.exe` | **2026.12.91** | 2026-12-05 |
-| Ship Tracker Android (автономное) | `shop_tracker_android/ShipTracker-autonomous-3.5.12.apk` | **3.5.12** (362) | 2026-12-03 |
+| Ship Tracker Android (автономное) | `shop_tracker_android/ShipTracker-autonomous-3.5.12.apk` | **3.5.12** (362) | 2026-12-07 |
 
 Версия видна: в заголовке окна (обе настольные копии), на вкладке
 «Подключение» рядом с путём к папке, а в мобильной версии — в подвале
@@ -49,6 +49,9 @@
 - MarineTraffic.live и Ship Radar 24 (один сайт) закрыты проверкой
   Cloudflare: позиционные данные оттуда сейчас не читаются, остальное
   берётся из снимка, Goradar, AIS-потоков и карточек других сервисов.
+- 2026-12-07: в Android-копию (`app/src/main/python/services_optima.py`)
+  перенесена та же правка MarineLink — раньше там оставался старый модуль;
+  APK 3.5.12 (362) пересобран, номер версии не менялся.
 
 ### 2026-12-05 (2026.12.90 — вкладка «В море» убрана из бота)
 

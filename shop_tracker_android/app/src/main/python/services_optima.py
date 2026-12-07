@@ -343,9 +343,9 @@ class MarineLinkTypesFeed(base.ServiceFeed):
             slug, label = pair
             if self.blocked_until > time.monotonic():
                 return "blocked", label, None
+            url = "https://directory.marinelink.com/ships/type-" + slug
             try:
-                response = self.http().get(
-                    "http://directory.marinelink.com/ships/type-" + slug, timeout=30)
+                response = self.http().get(url, timeout=30)
                 if response.status_code == 429:
                     # справочник просит сбавить темп: не долбим остальные
                     # страницы подряд, иначе лимит только углубится
@@ -359,6 +359,21 @@ class MarineLinkTypesFeed(base.ServiceFeed):
                 response.raise_for_status()
             except Exception as error:
                 return "error", label, error
+            # Страница должна быть именно про этот тип: если справочник
+            # перестроится и отдаст общий каталог, имена судов оттуда нельзя
+            # считать типами — иначе судам достанутся чужие типы по названию.
+            heading = re.search(r"<title[^>]*>(.*?)</title>", response.text or "", re.S)
+            heading = re.sub(r"<[^>]+>", " ", heading.group(1)) if heading else ""
+            if heading and label.upper() not in heading.upper():
+                # пропускаем только эту страницу: остальные типы читаются дальше
+                warned = getattr(self, "_mismatched", None)
+                if warned is None:
+                    warned = self._mismatched = set()
+                if label not in warned:
+                    warned.add(label)
+                    self.log(f"{self.title}: страница типа «{label}» открылась "
+                             f"без своего заголовка — этот тип пропущен.")
+                return "names", label, []
             names = []
             for name in re.findall(r"<h3[^>]*>(.*?)</h3>", response.text or "", re.S):
                 clean = re.sub(r"<[^>]+>", "", name).strip()
