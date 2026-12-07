@@ -986,9 +986,11 @@ class RadarCore:
         import ingest
         stop = self._publish_stop
         failed = False
-        # первый раз отправляем через минуту от старта, а не сразу: база
-        # в этот момент ещё собирает свежие позиции
-        while not stop.wait(minutes * 60.0):
+        # Первая отправка — почти сразу после старта: бот должен получить
+        # данные приложения за несколько секунд, а не через интервал.
+        delay = 5.0
+        while not stop.wait(delay):
+            delay = minutes * 60.0
             try:
                 sent = ingest.publish(self.store, url, token, minutes * 3.0)
             except Exception as error:

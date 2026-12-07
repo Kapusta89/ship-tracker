@@ -31,6 +31,21 @@ MAX_ITEMS = 6000
 TIMEOUT = 25
 
 
+def _with_offset(value):
+    """Время позиции с часовым поясом приложения.
+
+    В базе хранится местное время без пояса. Передать его как есть нельзя:
+    бот на сервере живёт в своём поясе (UTC) и записал бы позиции на часы
+    вперёд — такая метка «из будущего» затирала бы потом всё свежее.
+    """
+    moment = parse_iso(value)
+    if moment is None:
+        return value
+    if moment.tzinfo is None:
+        moment = moment.astimezone()
+    return moment.isoformat(timespec="seconds")
+
+
 def recent_positions(store, minutes=10.0, limit=MAX_ITEMS) -> list:
     """Последняя позиция каждого судна, обновлённая за `minutes` минут."""
     try:
@@ -57,7 +72,7 @@ def recent_positions(store, minutes=10.0, limit=MAX_ITEMS) -> list:
             "lon": row["lon"],
             "sog": row["sog"],
             "cog": row["cog"],
-            "ts": row["ts"],
+            "ts": _with_offset(row["ts"]),
             "name": row["name"],
             "ship_type": row["type_label"],
             "destination": row["destination"],
@@ -110,6 +125,10 @@ def apply_payload(core, payload) -> dict:
         mmsi = str(item.get("mmsi") or "").strip()
         lat, lon = item.get("lat"), item.get("lon")
         moment = parse_iso(item.get("ts"))
+        if moment is not None and moment.tzinfo is not None:
+            # время пришло с поясом отправителя — переводим в местное время бота,
+            # в котором лежат все остальные записи базы
+            moment = moment.astimezone().replace(tzinfo=None)
         if not mmsi or lat is None or lon is None or moment is None:
             rejected += 1
             continue
