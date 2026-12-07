@@ -10,7 +10,7 @@ ROOT="$(cd "$HERE/.." && pwd)"
 PY="$HERE/app/src/main/python"
 
 MODULES=(core store ais_feed services_feed services_optima forecast metrics \
-         portcalls analysis geo places net flags cargo watch)
+         portcalls analysis geo places net flags cargo watch ingest)
 
 for name in "${MODULES[@]}"; do
   cp "$ROOT/ship_tracker/$name.py" "$PY/$name.py"
@@ -38,7 +38,7 @@ PUBLIC_KEYS: set[str] = set()
 secrets = {
     "api_key", "openwaters_token", "vf_key", "vfa_key", "mt_key", "mst_key",
     "vesselapi_key", "telegram_token", "telegram_chat_id", "dat_key",
-    "aishub_key", "sn_key", "gfw_key",
+    "aishub_key", "sn_key", "gfw_key", "publish_token", "ingest_token",
 } - PUBLIC_KEYS
 for key in secrets:
     if key in config:

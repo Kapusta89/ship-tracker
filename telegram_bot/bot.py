@@ -22,6 +22,7 @@
 """
 
 import asyncio
+import hmac
 import html
 import importlib
 import json
@@ -43,6 +44,7 @@ from aiogram.filters import Command, CommandStart
 from aiogram.types import (FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup,
                            Message, ReplyKeyboardMarkup)
 from aiogram.utils.keyboard import ReplyKeyboardBuilder
+from aiohttp import web
 
 # Модули, база и настройки остаются в ship_tracker/ — бот живёт в отдельной
 # папке, но работает с тем же кодом и той же базой, что и окно.
@@ -55,6 +57,7 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 import net
+import ingest
 
 CONFIG_PATH = BASE_DIR / "data" / "config.json"
 DB_PATH = BASE_DIR / "data" / "ship_tracker.db"
@@ -1764,6 +1767,56 @@ def start_ingest() -> bool:
     return True
 
 
+async def _ingest_request(request):
+    """Принимает позиции, которые приложение уже скачало из Open Waters.
+
+    Поток Open Waters держит только приложение: у токена ограничено число
+    одновременных соединений, и вторая копия обрывает первую. Поэтому бот
+    не подключается сам, а получает готовые позиции здесь.
+    """
+    config = reload_config()
+    token = (config.get("ingest_token") or "").strip()
+    got = request.headers.get(ingest.HEADER, "")
+    if not token or not hmac.compare_digest(got, token):
+        return web.Response(status=403, text="forbidden")
+    try:
+        payload = await request.json()
+    except Exception:
+        return web.Response(status=400, text="bad json")
+    try:
+        answer = await asyncio.to_thread(ingest.apply_payload, get_core(), payload)
+    except ValueError as error:
+        return web.Response(status=400, text=str(error))
+    except Exception as error:
+        logging.warning("Позиции от приложения не приняты: %s", error)
+        return web.Response(status=500, text="error")
+    if answer.get("accepted"):
+        logging.info("Позиции от приложения: принято %s из %s.",
+                     answer["accepted"], answer["items"])
+    return web.json_response({"ok": True, **answer})
+
+
+async def start_ingest_server():
+    """Поднимает приём позиций на порту из настроек (0 — выключено)."""
+    config = reload_config()
+    try:
+        port = int(config.get("ingest_port") or 0)
+    except (TypeError, ValueError):
+        port = 0
+    if port <= 0:
+        return None
+    if not (config.get("ingest_token") or "").strip():
+        logging.warning("Приём позиций: не задан ingest_token — порт не открыт.")
+        return None
+    app = web.Application(client_max_size=8 * 1024 * 1024)
+    app.router.add_post(ingest.PATH, _ingest_request)
+    runner = web.AppRunner(app, access_log=None)
+    await runner.setup()
+    await web.TCPSite(runner, "0.0.0.0", port).start()
+    logging.info("Приём позиций от приложения открыт на порту %s.", port)
+    return runner
+
+
 async def run_bot():
     token = (reload_config().get("telegram_token") or "").strip()
     if not token:
@@ -1772,10 +1825,16 @@ async def run_bot():
     bot, dp = make_dispatcher()
     await publish_commands(bot)
     ingesting = start_ingest()
+    ingest_server = await start_ingest_server()
     logging.info("Ship Radar Bot запущен, ожидаю сообщения.")
     try:
         await dp.start_polling(bot, skip_updates=True)
     finally:
+        if ingest_server is not None:
+            try:
+                await ingest_server.cleanup()
+            except Exception:
+                pass
         await bot.session.close()
         if ingesting:
             try:
