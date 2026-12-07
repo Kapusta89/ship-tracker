@@ -184,6 +184,17 @@ DEFAULT_CONFIG = {
     "openwaters_token": "",
     "use_openwaters": True,
     "use_snapshot": True,
+    # Open Waters ограничивает число соединений на токен, поэтому поток держит
+    # только приложение, а бот на сервере получает те же позиции по HTTP.
+    # publish_url/publish_token — куда и с каким секретом шлёт приложение,
+    # ingest_port/ingest_token — где и с каким секретом принимает бот,
+    # feed_from_app — бот не открывает своих соединений Open Waters.
+    "publish_url": "",
+    "publish_token": "",
+    "publish_minutes": 1.0,
+    "ingest_port": 0,
+    "ingest_token": "",
+    "feed_from_app": False,
     # снимок района опрашивается раз в минуту: это самый частый бесплатный
     # источник, который отдаёт свежие позиции тысяч судов (медиана 2-3 мин)
     "snapshot_minutes": 1,
@@ -903,6 +914,7 @@ class RadarCore:
         окно, а второй набор запросов только делит лимиты сайтов (у Open
         Waters — 120 запросов в минуту на адрес) и даёт отказы 429.
         """
+        self._start_publisher()
         if self.feed and self.feed.is_alive():
             return
         if self.feed_elsewhere and any(feed.is_alive() for feed in self.feeds):
@@ -943,6 +955,53 @@ class RadarCore:
         self._start_consumer()
         self._start_feed()
         self._start_startup_refresh()
+
+    def _start_publisher(self):
+        """Отправляет боту свежие позиции из базы, если задан адрес приёма.
+
+        Работает только у приложения: оно держит соединения Open Waters.
+        Бот адреса не задаёт и ничего не отправляет.
+        """
+        url = (self.config.get("publish_url") or "").strip()
+        token = (self.config.get("publish_token") or "").strip()
+        if not url or not token:
+            return
+        thread = getattr(self, "_publish_thread", None)
+        if thread is not None and thread.is_alive():
+            return
+        try:
+            minutes = float(self.config.get("publish_minutes") or 1.0)
+        except (TypeError, ValueError):
+            minutes = 1.0
+        minutes = max(0.5, minutes)
+        self._publish_stop = threading.Event()
+        self._publish_thread = threading.Thread(
+            target=self._publish_worker, args=(url, token, minutes),
+            daemon=True, name="publish-positions")
+        self._publish_thread.start()
+        self.log(f"Свежие позиции уходят боту на {url} каждые {minutes:g} мин: "
+                 "Open Waters подключается только приложение.")
+
+    def _publish_worker(self, url, token, minutes):
+        import ingest
+        stop = self._publish_stop
+        failed = False
+        # первый раз отправляем через минуту от старта, а не сразу: база
+        # в этот момент ещё собирает свежие позиции
+        while not stop.wait(minutes * 60.0):
+            try:
+                sent = ingest.publish(self.store, url, token, minutes * 3.0)
+            except Exception as error:
+                if not failed:
+                    self.log(f"Позиции боту не отправлены: {net.brief_error(error)}"
+                             " — повторю сам.")
+                failed = True
+                continue
+            if failed:
+                self.log("Отправка позиций боту восстановлена.")
+                failed = False
+            if sent:
+                self.stats["published"] = self.stats.get("published", 0) + sent
 
     def _start_feed(self):
         config = self.config
@@ -989,7 +1048,13 @@ class RadarCore:
         # (1008: Api Key Is Not Valid), поэтому без токена его не запускаем:
         # иначе поток только жрёт соединения и пишет ошибки в журнал.
         ow_token = (config.get("openwaters_token") or "").strip()
-        if config.get("use_openwaters", True) and not ow_token:
+        # Соединения Open Waters держит приложение: у токена ограничено число
+        # одновременных подключений, и вторая копия обрывает первую.
+        from_app = bool(config.get("feed_from_app"))
+        if from_app:
+            self.log("Open Waters: поток ведёт приложение — бот не открывает "
+                     "своих соединений, позиции приходят от него по HTTP.")
+        elif config.get("use_openwaters", True) and not ow_token:
             self.log("Open Waters AIS: личный токен не задан — поток пропущен, "
                      "позиции берём из снимка Open Waters и AISStream.")
         elif config.get("use_openwaters", True):
@@ -1010,7 +1075,7 @@ class RadarCore:
         # AISStream такой фильтр не отдаёт (подписка принимается, кадров нет),
         # поэтому основной путь — Open Waters: один поток, до 50 судов, а при
         # списке MMSI площадь подписки не расходуется.
-        if config.get("use_mmsi_watch", True) and ow_token:
+        if config.get("use_mmsi_watch", True) and ow_token and not from_app:
             try:
                 mmsi_refresh = float(config.get("mmsi_refresh_minutes") or 10)
             except (TypeError, ValueError):
@@ -1543,6 +1608,9 @@ class RadarCore:
 
     def stop(self, wait=3):
         self.stop_event.set()
+        publish_stop = getattr(self, "_publish_stop", None)
+        if publish_stop is not None:
+            publish_stop.set()
         for thread in list(getattr(self, "feeds", [])) + [self.feed, self.consumer,
                                                           getattr(self, "alert_worker", None)]:
             if thread and thread.is_alive():
