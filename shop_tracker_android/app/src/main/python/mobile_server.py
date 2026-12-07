@@ -28,7 +28,7 @@ import net
 from mobile_page import PAGE
 
 APP_NAME = "Ship Tracker Mobile"
-APP_VERSION = "2.5.1"
+APP_VERSION = "2.5.2"
 DEFAULT_PORT = 8080
 DISCOVERY_PORT = 50505
 
@@ -950,6 +950,48 @@ class Handler(BaseHTTPRequestHandler):
         self.send_bytes(json.dumps(payload, ensure_ascii=False).encode("utf-8"),
                         "application/json; charset=utf-8")
 
+    def send_ship_photo(self, mmsi):
+        """Фото судна: сначала кэш на диске, иначе поиск по всем источникам.
+
+        Поиск параллельный и ограничен несколькими секундами, поэтому
+        карточка не висит, даже если сайты не отвечают.
+        """
+        mmsi = str(mmsi or "").strip()
+        if not re.fullmatch(r"\d{6,9}", mmsi):
+            self.send_bytes(b"", "image/jpeg", 404)
+            return
+        try:
+            import photos
+        except ImportError:
+            self.send_bytes(b"", "image/jpeg", 404)
+            return
+        directory = Path(self.data.database).parent / "photos"
+        cached = directory / f"{mmsi}.jpg"
+        try:
+            if cached.exists() and cached.stat().st_size >= photos.MIN_IMAGE_BYTES:
+                self.send_bytes(cached.read_bytes(), "image/jpeg")
+                return
+        except OSError:
+            pass
+        imo = name = None
+        try:
+            vessel = self.data.vessel(mmsi) or {}
+            imo, name = vessel.get("imo"), vessel.get("name")
+        except Exception:
+            pass
+        try:
+            path = photos.fetch(mmsi, str(imo or "") or None, directory,
+                                timeout=8, name=name)
+        except Exception:
+            path = None
+        try:
+            if path and Path(path).exists():
+                self.send_bytes(Path(path).read_bytes(), "image/jpeg")
+                return
+        except OSError:
+            pass
+        self.send_bytes(b"", "image/jpeg", 404)
+
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path
@@ -960,6 +1002,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/manifest.webmanifest":
             self.send_bytes(json.dumps(MANIFEST).encode("utf-8"),
                             "application/manifest+json")
+            return
+        if path == "/photo":
+            self.send_ship_photo((params.get("mmsi") or [""])[0])
             return
         if path == "/api/ships":
             try:

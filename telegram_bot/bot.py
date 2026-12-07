@@ -726,9 +726,46 @@ def _fetch_photo(vessel: dict) -> Optional[Path]:
     try:
         photos = _import("photos")
         return photos.fetch(str(vessel.get("mmsi")), vessel.get("imo") or None,
-                            PHOTO_DIR, timeout=15)
+                            PHOTO_DIR, timeout=8, name=vessel.get("name"))
     except Exception:
         return None
+
+
+# Telegram сам хранит отправленное фото: по file_id повторная отправка идёт
+# без загрузки файла, мгновенно. Кэш переживает перезапуск бота.
+PHOTO_IDS_PATH = BASE_DIR / "data" / "photo_ids.json"
+_photo_ids: Optional[dict] = None
+_photo_ids_lock = threading.Lock()
+
+
+def _photo_ids_map() -> dict:
+    global _photo_ids
+    if _photo_ids is None:
+        try:
+            _photo_ids = json.loads(PHOTO_IDS_PATH.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            _photo_ids = {}
+    return _photo_ids
+
+
+def photo_file_id(mmsi) -> Optional[str]:
+    if not mmsi:
+        return None
+    with _photo_ids_lock:
+        return _photo_ids_map().get(str(mmsi))
+
+
+def remember_photo_file_id(mmsi, file_id) -> None:
+    if not mmsi or not file_id:
+        return
+    with _photo_ids_lock:
+        _photo_ids_map()[str(mmsi)] = str(file_id)
+        try:
+            PHOTO_IDS_PATH.parent.mkdir(parents=True, exist_ok=True)
+            PHOTO_IDS_PATH.write_text(json.dumps(_photo_ids, ensure_ascii=False),
+                                      encoding="utf-8")
+        except OSError:
+            pass
 
 
 # ── выдача списка и её автообновление ──────────────────────────────────────
@@ -865,11 +902,25 @@ async def send_vessel(bot: Bot, chat_id: int, vessel: dict, core,
     item = {"photo": None, "texts": []}
     caption = parts[0] if len(parts) == 1 and len(parts[0]) <= CAPTION_LIMIT else None
     if photo and Path(photo).exists():
+        mmsi = str(vessel.get("mmsi") or "")
         try:
-            sent = await bot.send_photo(chat_id=chat_id,
-                                        photo=types.FSInputFile(str(photo)),
-                                        caption=caption,
-                                        reply_markup=markup if caption is not None else None)
+            sent = None
+            file_id = photo_file_id(mmsi)
+            if file_id:
+                # фото уже отправлялось: Telegram отдаёт его по file_id сразу
+                try:
+                    sent = await bot.send_photo(
+                        chat_id=chat_id, photo=file_id, caption=caption,
+                        reply_markup=markup if caption is not None else None)
+                except Exception:
+                    sent = None
+            if sent is None:
+                sent = await bot.send_photo(chat_id=chat_id,
+                                            photo=types.FSInputFile(str(photo)),
+                                            caption=caption,
+                                            reply_markup=markup if caption is not None else None)
+                if getattr(sent, "photo", None):
+                    remember_photo_file_id(mmsi, sent.photo[-1].file_id)
             item["photo"] = sent.message_id
             remember(chat_id, sent)
             if caption is not None:

@@ -51,6 +51,8 @@ input[type=search]::placeholder { color: #6d8299; }
 .card:active { transform: scale(.99); }
 .card.pinned { border-color: #3f7fae; }
 .card.tap { display: flex; justify-content: space-between; gap: 10px; align-items: center; }
+.photo { width: 100%; max-height: 230px; object-fit: cover; border-radius: 12px;
+  margin-bottom: 10px; background: #0d1b27; display: block; }
 .row { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
 .name { font-size: 16px; font-weight: 650; }
 .star { color: #ffd166; margin-left: 4px; }
@@ -1178,6 +1180,8 @@ async function openVessel(mmsi) {
       ['Google Maps', mapUrl],
     ];
     sheetBody.innerHTML = `
+      <img class="photo" src="/photo?mmsi=${encodeURIComponent(v.mmsi)}" alt=""
+           loading="lazy" onerror="this.remove()">
       <div class="row"><div><div class="name" style="font-size:19px">${esc(v.name || 'Без имени')}</div>
       <div class="small">MMSI ${esc(v.mmsi)}${v.imo ? ' · IMO ' + esc(v.imo) : ''}${v.callsign ? ' · ' + esc(v.callsign) : ''}</div></div>
       <div class="sog">${v.sog == null ? '—' : Number(v.sog).toFixed(1)} уз</div></div>

@@ -9,8 +9,10 @@ Wikimedia Commons. Первый источник, у которого нашло
 дёргаем. Если фото нет нигде, ставим отметку и не ищем его снова несколько дней.
 """
 
+import io
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from urllib.parse import quote
 
@@ -51,6 +53,14 @@ PROVIDER_TITLES = {key: title for key, title, _ in PROVIDERS}
 MISSING_TTL = 3 * 24 * 3600
 # Меньше этого файл считать битым.
 MIN_IMAGE_BYTES = 1000
+# Источники опрашиваются одновременно: карточка ждёт первый ответ, а не все
+# шесть сайтов подряд. Дольше этого поиск не длится вовсе.
+LOOKUP_DEADLINE = 8.0
+PAGE_TIMEOUT = 6.0
+# Файл в кэше пережимается до этого размера: карточка и Telegram получают
+# снимок мгновенно, а не тянут оригинал на 2–5 МБ.
+PHOTO_MAX_PX = 1280
+PHOTO_QUALITY = 85
 
 
 def photo_file(cache_dir, mmsi) -> Path:
@@ -223,6 +233,42 @@ def _download(url, timeout):
     return response.content if _looks_like_image(response.content) else None
 
 
+def compress(data: bytes) -> bytes:
+    """Уменьшает снимок до PHOTO_MAX_PX и пересохраняет в JPEG.
+
+    Оригиналы с сайтов весят 2–5 МБ: и окно, и Telegram тратят на них
+    секунды. Сжатый файл открывается мгновенно; если Pillow нет или файл
+    не читается — отдаём как есть, фото важнее размера.
+    """
+    try:
+        from PIL import Image
+    except ImportError:
+        return data
+    try:
+        image = Image.open(io.BytesIO(data))
+        image = image.convert("RGB")
+        image.thumbnail((PHOTO_MAX_PX, PHOTO_MAX_PX))
+        out = io.BytesIO()
+        image.save(out, "JPEG", quality=PHOTO_QUALITY, optimize=True)
+        result = out.getvalue()
+    except Exception:
+        return data
+    return result if len(result) >= MIN_IMAGE_BYTES else data
+
+
+def _provider_photo(key, title, mmsi, imo, name, timeout):
+    """Первый рабочий снимок одного источника: (название, байты) или None."""
+    try:
+        urls = _FETCHERS[key](mmsi, imo, name, timeout)
+    except Exception:
+        return None
+    for url in urls[:2]:
+        data = _download(url, timeout)
+        if data:
+            return title, data
+    return None
+
+
 def _cached_source(cache_dir, mmsi):
     try:
         text = _source_file(cache_dir, mmsi).read_text(encoding="utf-8").strip()
@@ -247,29 +293,42 @@ def fetch_with_source(mmsi, imo=None, cache_dir=None, timeout=20, name=None):
     except OSError:
         return None, None
 
-    # Общий срок поиска: карточка не должна ждать шесть сайтов по очереди.
-    deadline = time.monotonic() + max(10.0, timeout)
-    for key, title, _site in PROVIDERS:
-        if time.monotonic() >= deadline:
-            break
-        fetcher = _FETCHERS[key]
-        try:
-            urls = fetcher(mmsi, imo, name, min(timeout, 10))
-        except Exception:
-            urls = []
-        for url in urls[:3]:
-            data = _download(url, timeout)
-            if not data:
-                continue
+    # Все источники опрашиваются сразу: карточка ждёт первый снимок, а не
+    # шесть сайтов по очереди. Пустой итог — тоже не дольше LOOKUP_DEADLINE.
+    limit = min(PAGE_TIMEOUT, max(2.0, float(timeout or PAGE_TIMEOUT)))
+    pool = ThreadPoolExecutor(max_workers=len(PROVIDERS),
+                              thread_name_prefix="photo")
+    futures = [pool.submit(_provider_photo, key, title, mmsi, imo, name, limit)
+               for key, title, _site in PROVIDERS]
+    found = None
+    try:
+        for future in as_completed(futures, timeout=LOOKUP_DEADLINE):
             try:
-                cache_dir.mkdir(parents=True, exist_ok=True)
-                cached.write_bytes(data)
-                _source_file(cache_dir, mmsi).write_text(title, encoding="utf-8")
-                if missing.exists():
-                    missing.unlink()
-            except OSError:
-                return None, None
-            return cached, title
+                result = future.result()
+            except Exception:
+                result = None
+            if result:
+                found = result
+                break
+    except Exception:
+        found = None
+    finally:
+        for future in futures:
+            future.cancel()
+        pool.shutdown(wait=False, cancel_futures=True)
+
+    if found is not None:
+        title, data = found
+        data = compress(data)
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            cached.write_bytes(data)
+            _source_file(cache_dir, mmsi).write_text(title, encoding="utf-8")
+            if missing.exists():
+                missing.unlink()
+        except OSError:
+            return None, None
+        return cached, title
 
     try:
         cache_dir.mkdir(parents=True, exist_ok=True)
